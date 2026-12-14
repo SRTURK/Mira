@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- aperture ring -->
+    <path
+        android:pathData="M54,26a28,28 0,1 0,0.01 0z"
+        android:strokeColor="#E8C27A"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+    <!-- bayer quad: two gold, two light -->
+    <path
+        android:pathData="M40,40h12v12h-12z"
+        android:fillColor="#E8C27A" />
+    <path
+        android:pathData="M56,56h12v12h-12z"
+        android:fillColor="#E8C27A" />
+    <path
+        android:pathData="M56,40h12v12h-12z"
+        android:fillColor="#EDEFF2" />
+    <path
+        android:pathData="M40,56h12v12h-12z"
+        android:fillColor="#EDEFF2" />
+</vector>
