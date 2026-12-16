@@ -26,7 +26,7 @@ class ModelDeltaTest {
 
     @Test fun restoresOriginalLiteRtWeights() {
         val patch = File(assets, "prior.delta").readBytes()
-        assertEquals("95d592a56227be6c7f943dbb35c48fb7446666b8e0ee778dc15ee449d9653257", restore(patch))
+        assertEquals("8eb6570ea87514bd9b9e3c912e320f980fafa2ffafbce1488743a1650cd512f1", restore(patch))
     }
 
     @Test fun rejectsCorruptPatch() {

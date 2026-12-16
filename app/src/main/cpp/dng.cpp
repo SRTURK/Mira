@@ -194,7 +194,7 @@ int packDng(int argc,char **argv) {
     metadata(main,exif,baseline);
     baseline=(stoi(argv[9])?0:baseline)+log2((white-black)*render/scale);
     main[254]=number(1);
-    main[305]=text("Mira 1.7");
+    main[305]=text("Mira 1.8");
     main[330]=main[34665]=number(0);
     main[50706]={1,4,{1,4,0,0}};
     main[50707]={1,4,{1,1,0,0}};

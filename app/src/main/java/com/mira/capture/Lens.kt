@@ -37,12 +37,6 @@ class Lens(
     val sensorOrientation: Int,
     val aperture: Float
 ) {
-    /** JPEG orientation for a portrait-locked UI. */
-    fun orientationFor(): Int = when (sensorOrientation) {
-        0, 90, 180, 270 -> sensorOrientation
-        else -> 90
-    }
-
     val name: String get() = when {
         focal35 > 0 -> "$focal35 mm"
         focal > 0f -> "%.1f mm".format(java.util.Locale.US, focal)

@@ -7,7 +7,7 @@ from zipfile import ZipFile
 from compact import model_delta
 
 project = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv)>1 else project/".inputs/JCam-10.1.apk"
+source = Path(sys.argv[1]) if len(sys.argv)>1 else project.parent/"JCam-10.9.apk"
 target = Path(sys.argv[2]) if len(sys.argv)>2 else project/"app/build/outputs/apk/release/app-release.apk"
 with ZipFile(source) as original, ZipFile(target) as built:
     def digest(archive, key):
@@ -16,7 +16,7 @@ with ZipFile(source) as original, ZipFile(target) as built:
 
     required = {
         "lib/arm64-v8a/" + name + ".so"
-        for name in ("libJCamN7", "libJCamN7Raw", "libJCamN7Worker", "libJCamN7LiteRt", "libprism", "libJCamJsrMatch",
+        for name in ("libJCamN7", "libJCamN7Raw", "libJCamN7Worker", "libJCamN7LiteRt", "libprism", "libJCamDis",
                      "libJCamDarktableAE", "libtensorflowlite_jni", "libQnnTFLiteDelegate")
     }
     paths = {n for n in built.namelist() if n.startswith(("lib/", "assets/n7v5/", "assets/n7-nezha/"))}

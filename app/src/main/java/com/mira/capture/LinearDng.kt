@@ -7,17 +7,14 @@ import android.graphics.Paint
 import java.io.File
 
 internal object LinearDng {
-    // N7 rotates its display bitmap, but writes the linear raster in sensor coordinates.
-    fun preview(bitmap: Bitmap, flip: Int, dir: File) {
-        val swap = flip == 5 || flip == 6
+    fun preview(bitmap: Bitmap, dir: File) {
         val scale = minOf(1f, 1024f / maxOf(bitmap.width, bitmap.height))
         val w = (bitmap.width * scale).toInt()
         val h = (bitmap.height * scale).toInt()
-        val small = Bitmap.createBitmap(if (swap) h else w, if (swap) w else h, Bitmap.Config.ARGB_8888)
+        val small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             Canvas(small).apply {
                 translate(small.width / 2f, small.height / 2f)
-                rotate(when (flip) { 5 -> 90f; 6 -> -90f; 3 -> 180f; else -> 0f })
                 scale(scale, scale)
                 drawBitmap(bitmap, -bitmap.width / 2f, -bitmap.height / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
             }

@@ -59,6 +59,16 @@ class ControlPanel(context: Context) : LinearLayout(context) {
             override fun onStopTrackingTouch(bar: SeekBar) {}
         })
     }
+    val album = android.widget.ImageView(context).apply {
+        contentDescription = "相册"
+        background = GradientDrawable().apply {
+            setColor(0xFF242529.toInt())
+            cornerRadius = dp(12).toFloat()
+        }
+        clipToOutline = true
+        scaleType = android.widget.ImageView.ScaleType.CENTER
+        setImageResource(com.mira.capture.R.drawable.album)
+    }
     private val format = caption(13).apply {
         setOnClickListener {
             val modes = OutputFormat.entries
@@ -104,10 +114,13 @@ class ControlPanel(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER_VERTICAL
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER
-                addView(format, dp(88), dp(48))
+                addView(album, dp(48), dp(48))
             }, LayoutParams(0, dp(48), 1f))
             addView(shutter, dp(92), dp(92))
-            addView(android.widget.Space(context), LayoutParams(0, 1, 1f))
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                addView(format, dp(88), dp(48))
+            }, LayoutParams(0, dp(48), 1f))
         }, -1, dp(92))
         visibility = INVISIBLE
     }
@@ -167,6 +180,7 @@ class ControlPanel(context: Context) : LinearLayout(context) {
         for (i in 0 until controls.childCount) controls.getChildAt(i).isEnabled = total == 0
         slider.isEnabled = total == 0
         auto.isEnabled = total == 0
+        album.isEnabled = total == 0
         shutter.invalidate()
     }
 

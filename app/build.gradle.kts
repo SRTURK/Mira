@@ -11,8 +11,8 @@ android {
         applicationId = "com.mira.capture"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 12
+        versionName = "1.8.3"
     }
 
     androidResources { noCompress += listOf("tflite", "bin") }
@@ -43,7 +43,7 @@ val compileAlignment by tasks.registering(Exec::class) {
     val cpp = file("src/main/cpp")
     val libs = file("src/main/jniLibs/arm64-v8a")
     inputs.dir(cpp)
-    inputs.files(libs.resolve("libJCamJsrMatch.so"), libs.resolve("libJCamDarktableAE.so"))
+    inputs.files(libs.resolve("libJCamDis.so"), libs.resolve("libJCamDarktableAE.so"))
     inputs.property("ndk", android.ndkVersion!!)
     outputs.file(output)
     val os = System.getProperty("os.name")
@@ -57,7 +57,7 @@ val compileAlignment by tasks.registering(Exec::class) {
     executable(ndkRoot.get().file("toolchains/llvm/prebuilt/$host/bin/$compiler").asFile)
     args("--target=aarch64-linux-android29", "-std=c++17", "-O3", "-fPIE", "-pie",
         "-ffp-contract=off", "-Wall", "-Wextra", "-Wl,-z,max-page-size=16384", "-Wl,-rpath,\$ORIGIN",
-        "-s", "align.cpp", "render.cpp", "noise.cpp", "dng.cpp", "-L$libs", "-lJCamJsrMatch",
+        "-s", "align.cpp", "render.cpp", "noise.cpp", "dng.cpp", "-L$libs", "-lJCamDis",
         "-lJCamDarktableAE", "-o", output)
     doFirst { output.parentFile.mkdirs() }
 }

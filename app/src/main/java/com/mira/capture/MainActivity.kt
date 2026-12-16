@@ -37,6 +37,15 @@ class MainActivity : Activity(), MergeListener {
     private var resumed = false
     private var generation = 0
     private var settings = CaptureSettings()
+    private val photos by lazy { PhotoLibrary(this) }
+    private var deviceAngle: Int? = null
+    private val orientationListener by lazy {
+        object : android.view.OrientationEventListener(this@MainActivity) {
+            override fun onOrientationChanged(orientation: Int) {
+                deviceAngle = PhotoOrientation.update(deviceAngle, orientation)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +92,10 @@ class MainActivity : Activity(), MergeListener {
         val prefs = getSharedPreferences("capture", MODE_PRIVATE)
         settings = settings.copy(output = OutputFormat.restore(prefs.getString("output", null)))
         panel = ControlPanel(this)
+        panel.album.setOnClickListener {
+            if (controller?.isBusy() != true)
+                startActivity(android.content.Intent(this, AlbumActivity::class.java))
+        }
         root.addView(panel, -1, -2)
         panel.onChange = {
             if (it.output != settings.output) prefs.edit().putString("output", it.output.name).apply()
@@ -90,7 +103,7 @@ class MainActivity : Activity(), MergeListener {
             controller?.updateSettings(it)
         }
         panel.onShutter = {
-            if (controller?.captureBurst() == true) {
+            if (controller?.captureBurst(deviceAngle ?: 0) == true) {
                 panel.setBurst(0, panel.plannedFrames())
                 overlay.flash()
             }
@@ -213,14 +226,21 @@ class MainActivity : Activity(), MergeListener {
 
     override fun onFailed(message: String) = runOnUiThread { toast("合成失败，$message") }
 
+    override fun onSaved() = runOnUiThread {
+        if (resumed) photos.cover(panel.album)
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
+        orientationListener.enable()
+        photos.cover(panel.album)
         openIfReady()
     }
 
     override fun onPause() {
         resumed = false
+        orientationListener.disable()
         super.onPause()
     }
 
@@ -230,6 +250,7 @@ class MainActivity : Activity(), MergeListener {
     }
 
     override fun onDestroy() {
+        photos.close()
         ProcessingService.listeners.remove(this)
         super.onDestroy()
     }

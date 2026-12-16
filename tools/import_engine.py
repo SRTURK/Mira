@@ -1,4 +1,4 @@
-"""Prepare pinned JCam 10.1 runtime inputs. No Python is shipped on the phone."""
+"""Prepare pinned JCam 10.9 runtime inputs. No Python is shipped on the phone."""
 from pathlib import Path
 import argparse, hashlib, io, json, shutil, subprocess, urllib.request, zipfile
 from compact import model_delta
@@ -8,8 +8,7 @@ main = project / "app/src/main"
 assets = main / "assets"
 libs = main / "jniLibs/arm64-v8a"
 cache = project / ".inputs"
-sha = "58d1e692847346679e529399ce42a377b8ae120b830592f30319d7bfaa5436ad"
-url = "https://github.com/y-g-jiang/Jiangtherapee-Cam/releases/download/v10.1/JCam-10.1.apk"
+sha = "358829913a734730267a09ca9ab3e43ea77af9912f99f831fae18b584f7e0beb"
 
 def valid(path, digest):
     if not path.is_file():
@@ -34,13 +33,17 @@ def download(link, path, digest, member=None):
 
 def prepare(apk, seed):
     if not valid(apk, sha):
-        raise ValueError("Expected the signed JCam 10.1 APK from " + url)
+        raise ValueError(f"Missing or incorrect JCam 10.9 APK at {apk}. Expected SHA-256 {sha}")
     assets.mkdir(parents=True, exist_ok=True)
     libs.mkdir(parents=True, exist_ok=True)
     needed = set("""libc++_shared libprism libonnxruntime libJCamN7 libJCamN7LiteRt
-        libJCamN7Raw libJCamN7Worker libJCamJsrMatch libJCamDarktableAE
+        libJCamN7Raw libJCamN7Worker libJCamDis libJCamDarktableAE
         libtensorflowlite_jni libqnn_delegate_jni""".split())
+    (libs/"libJCamJsrMatch.so").unlink(missing_ok=True)
     with zipfile.ZipFile(apk) as z:
+        for cached in (assets/"n7-nezha").glob("*.bin"):
+            if "assets/n7-nezha/"+cached.name not in z.namelist():
+                cached.unlink()
         for key in z.namelist():
             name = key.split("/")[-1]
             if not name:
@@ -71,14 +74,12 @@ def prepare(apk, seed):
     subprocess.run(["java","-cp",str(smali/"*"),"org.jf.smali.Main","a","--api","29",
                     str(main/"smali"),"-o",str(assets/"sharpness.dex")],check=True)
     (assets/"engine.dex").unlink(missing_ok=True)
-    print("JCam 10.1 inputs verified. Sharpness assembled from source.")
+    print("JCam 10.9 inputs verified. Sharpness assembled from source.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("apk", type=Path, nargs="?")
     parser.add_argument("--nezha-seed", action="store_true", help="Include firmware-specific Xiaomi OS3.0.312 cache")
     args = parser.parse_args()
-    source = args.apk or cache/"JCam-10.1.apk"
-    if not args.apk:
-        download(url, source, sha)
+    source = args.apk or project.parent/"JCam-10.9.apk"
     prepare(source, args.nezha_seed)

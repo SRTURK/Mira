@@ -17,6 +17,7 @@ data class MergeStatus(val active: Boolean, val progress: Float, val label: Stri
 interface MergeListener {
     fun onStatus(status: MergeStatus)
     fun onFailed(message: String)
+    fun onSaved() {}
 }
 
 /**
@@ -79,6 +80,7 @@ class ProcessingService : Service() {
                 if (uri == null) {
                     listeners.forEach { it.onFailed("写入相册失败") }
                 } else {
+                    listeners.forEach { it.onSaved() }
                     Log.i(TAG, "Saved ${job.settings.output.label} ${result.frames} frames, ${result.width}x${result.height}")
                 }
             } catch (e: Throwable) {

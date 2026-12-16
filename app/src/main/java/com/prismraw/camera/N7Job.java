@@ -82,9 +82,9 @@ final class N7Job {
         if (alignmentLog.length() > 0 && alignmentLog.length() < 64 * 1024) {
             List<String> lines = Files.readAllLines(alignmentLog.toPath(), StandardCharsets.UTF_8);
             for (String line : lines) Log.i(TAG, line);
-            Log.i(TAG, "Classic ARM NEON 退出码 " + status + "\n" + String.join("\n", lines));
+            Log.i(TAG, "JSR-Nano DIS ARM NEON 退出码 " + status + "\n" + String.join("\n", lines));
         }
-        if (status != 0) throw new IOException("Classic NEON 配准失败，退出码 " + status);
+        if (status != 0) throw new IOException("DIS NEON 配准失败，退出码 " + status);
         alignmentReady = true;
     }
 

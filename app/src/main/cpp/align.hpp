@@ -115,9 +115,6 @@ void render(const Spec &);
 void estimate(const Spec &, const Motion &);
 
 extern "C" {
-void jsr_registration_plane(const uint16_t *, int, int, const int *, const int *, int16_t *);
-int jsr_match_blocks(const int16_t *, const int16_t *, int, int, int64_t *, int, int, int, int,
-                     const int64_t *, const int64_t *, float *, float *, int *, float *, int *);
 float jcam_darktable_auto_exposure(const float *, int, int);
 }
 } // namespace mira

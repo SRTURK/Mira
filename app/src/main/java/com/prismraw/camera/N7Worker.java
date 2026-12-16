@@ -44,7 +44,7 @@ final class N7Worker implements AutoCloseable {
         String libs = app.getApplicationInfo().nativeLibraryDir;
         String model = prior ? "prior-compatible" : "frame";
         String socketName = "jcam.n7." + UUID.randomUUID();
-        String key = "n7-lrt241-" + (prior ? "95d592a56227" : "f258c11f33a3")
+        String key = "n7-lrt241-" + (prior ? "8eb6570ea875" : "f258c11f33a3")
                 + "-" + Integer.toHexString(Build.FINGERPRINT.hashCode());
         File cache = new File(app.getCodeCacheDir(), key);
         String path = apu && (cache.isDirectory() || cache.mkdirs()) ? cache.getPath() : "";

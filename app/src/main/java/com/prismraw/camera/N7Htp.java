@@ -298,9 +298,6 @@ final class N7Htp {
     private static final String[][] NEZHA_FILES = {
             {"n7-frame-f258c11f33a3cb173552063ebd438ad9ca4e8cd7de28909d452b258acc4f40d02.41.0_14126880287209887405.bin","890e81395dfeb569578c1b88fdd647473b81cc95e6e422d4b297e483b940a908"},
             {"n7-frame-f258c11f33a3cb173552063ebd438ad9ca4e8cd7de28909d452b258acc4f40d02.41.0_16053014849092769907.bin","7a6792dcf05c598165356cefadfcdaa24d4af110b0ee57b86a049c1c26096243"},
-            {"n7-prior-023684a9b685b77e8610471945f11e60db1d3903d719e93fe9bb0d996680022b2.41.0_2470853380352815992.bin","890e81395dfeb569578c1b88fdd647473b81cc95e6e422d4b297e483b940a908"},
-            {"n7-prior-023684a9b685b77e8610471945f11e60db1d3903d719e93fe9bb0d996680022b2.41.0_4032989128076547151.bin","9cb22b47eb7a3eda75d75c95fc37126648cbacb5bbd542260c95948aa7bb4eb3"},
-            {"qnn_binary_13319953670194489352.bin","dd54423340849bef6884844243ca3a3a859825d87d40c6b28e131a134493e601"},
             {"qnn_binary_5345112681886111966.bin","f0798adfdddcd9f2f9daa30100706792b35044661efbad83d3722b509a3a3a70"}
     };
     private static boolean rejectSeed;
@@ -309,9 +306,8 @@ final class N7Htp {
     private static File bundled(Context context, String token) {
         if(rejectSeed || Build.VERSION.SDK_INT<31 || !"SM8850".equals(Build.SOC_MODEL)
                 || !"25128PNA1C".equals(Build.MODEL) || !NEZHA_ID.equals(Build.FINGERPRINT))return null;
-        if(!NEZHA_FILES[0][0].startsWith(token+"2.41.0_") &&
-           !NEZHA_FILES[2][0].startsWith(token+"2.41.0_"))return null;
-        File root=context.getCodeCacheDir(), dst=new File(root,"n7v5-nezha-312-241-197000");
+        if(!NEZHA_FILES[0][0].startsWith(token+"2.41.0_"))return null;
+        File root=context.getCodeCacheDir(), dst=new File(root,"n7v5-nezha-312-241-frame-f258c11f33a3");
         File tmp=null;
         try {
             if(!dst.isDirectory()){

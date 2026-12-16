@@ -190,9 +190,9 @@ internal object SrEngine {
         try {
             engine.prepare(matcher, reference, noise)
             update(0.32f, "合成中")
-            val swap = flip == 5 || flip == 6
-            val w = 2 * if (swap) height else width
-            val h = 2 * if (swap) width else height
+            // Both formats store sensor-order pixels. EXIF supplies the display rotation.
+            val w = 2 * width
+            val h = 2 * height
             val registered: Int
             val format = job.settings.output
             val stats: DoubleArray
@@ -204,7 +204,7 @@ internal object SrEngine {
                     Log.i(TAG, "Backend ${inference.backend()}, raw ${width}x$height flip=$flip")
                     stats = inference.fuse {
                         engine.runNative(inference, kernel.path, dir.path, width, height,
-                            flip, phase, noise, matrix, job.renderScale, bitmap, 320, false, context.assets)
+                            0, phase, noise, matrix, job.renderScale, bitmap, 320, false, context.assets)
                     }
                 } finally {
                     inference.releaseAfterFusion()
@@ -212,7 +212,7 @@ internal object SrEngine {
                 registered = stats[14].toInt()
                 Log.i(TAG, "Native complete, registered=${stats.getOrNull(14)}, tiles=${stats.getOrNull(7)}, ${w}x$h")
                 update(0.94f, "编码中")
-                if (format.raw) LinearDng.preview(bitmap, flip, dir)
+                if (format.raw) LinearDng.preview(bitmap, dir)
                 if (format.jpeg) N7Job.encodeJpeg(bitmap, encoded, 95)
             } finally {
                 bitmap.recycle()

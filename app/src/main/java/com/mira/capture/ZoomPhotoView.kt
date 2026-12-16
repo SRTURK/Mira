@@ -1,0 +1,170 @@
+package com.mira.capture
+
+import android.content.Context
+import android.graphics.*
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.widget.Toast
+import com.mira.capture.ui.dp
+import kotlin.math.*
+
+internal class ZoomPhotoView(context: Context, private val library: PhotoLibrary,
+                            private val turn: (Int) -> Unit) : View(context) {
+    private var photo: Photo? = null
+    private var preview: PhotoLibrary.Preview? = null
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val sensor = Matrix()
+    private val target = RectF()
+    private var detail: Bitmap? = null
+    private var patch = Rect()
+    private var scale = 1f
+    private var fit = 1f
+    private var x = 0f
+    private var y = 0f
+    private var w = 0
+    private var h = 0
+    private var multi = false
+    private var revision = 0
+    private val load = Runnable { loadDetail() }
+
+    fun bind(item: Photo?, source: PhotoLibrary.Preview? = null) {
+        removeCallbacks(load)
+        revision++
+        photo = item
+        preview = source
+        detail = null
+        if (source != null) {
+            val swap = source.angle % 180 != 0
+            w = if (swap) source.height else source.width
+            h = if (swap) source.width else source.height
+            fitImage()
+        }
+        invalidate()
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) = fitImage()
+
+    private fun fitImage() {
+        if (width == 0 || height == 0 || preview == null) return
+        fit = min(width.toFloat()/w, height.toFloat()/h)
+        scale = fit
+        update()
+    }
+
+    private fun update() {
+        val src = preview ?: return
+        x = if (w*scale <= width) (width-w*scale)/2 else x.coerceIn(width-w*scale, 0f)
+        y = if (h*scale <= height) (height-h*scale)/2 else y.coerceIn(height-h*scale, 0f)
+        target.set(x, y, x+w*scale, y+h*scale)
+        sensor.setTranslate(-src.width/2f, -src.height/2f)
+        sensor.postRotate(src.angle.toFloat())
+        sensor.postScale(scale, scale)
+        sensor.postTranslate(target.centerX(), target.centerY())
+        revision++
+        removeCallbacks(load)
+        if (scale > fit * 1.001f) postDelayed(load, 85) else detail = null
+        invalidate()
+    }
+
+    private fun zoom(to: Float, px: Float, py: Float, dx: Float = 0f, dy: Float = 0f) {
+        val next = to.coerceIn(fit, max(5f, fit*4))
+        x = px - (px-x)*next/scale + dx
+        y = py - (py-y)*next/scale + dy
+        scale = next
+        update()
+    }
+
+    private fun loadDetail() {
+        val item = photo ?: return
+        val src = preview ?: return
+        val inverse = Matrix()
+        if (!sensor.invert(inverse)) return
+        val visible = RectF(0f, 0f, width.toFloat(), height.toFloat())
+        inverse.mapRect(visible)
+        var sample = 1
+        while (sample < 16 && sample*scale <= .5f) sample *= 2
+        val area = Rect(
+            max(0, floor(visible.left/sample).toInt()*sample),
+            max(0, floor(visible.top/sample).toInt()*sample),
+            min(src.width, ceil(visible.right/sample).toInt()*sample),
+            min(src.height, ceil(visible.bottom/sample).toInt()*sample))
+        if (area.isEmpty) return
+        val id = revision
+        library.region(item, area, sample) { bitmap ->
+            if (revision != id) return@region
+            if (bitmap == null) {
+                Toast.makeText(context, "无法读取原图细节", Toast.LENGTH_SHORT).show()
+            } else {
+                detail = bitmap
+                patch = area
+                invalidate()
+            }
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val src = preview ?: return
+        paint.isFilterBitmap = true
+        canvas.drawBitmap(src.bitmap, null, target, paint)
+        detail?.let {
+            canvas.save()
+            canvas.concat(sensor)
+            paint.isFilterBitmap = scale < 1f
+            canvas.drawBitmap(it, null, patch, paint)
+            canvas.restore()
+        }
+    }
+
+    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        var lastX = 0f
+        var lastY = 0f
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            lastX = d.focusX
+            lastY = d.focusY
+            return true
+        }
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            zoom(scale*d.scaleFactor, lastX, lastY, d.focusX-lastX, d.focusY-lastY)
+            lastX = d.focusX
+            lastY = d.focusY
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (scale > fit) fitImage() else zoom(if (fit < 1f) 1f else fit*2,
+                e.x, e.y, width/2f-e.x, height/2f-e.y)
+            return true
+        }
+        override fun onScroll(e: MotionEvent?, end: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (pinch.isInProgress || end.pointerCount > 1 || scale <= fit) return false
+            x -= dx
+            y -= dy
+            update()
+            return true
+        }
+        override fun onFling(e: MotionEvent?, end: MotionEvent, vx: Float, vy: Float): Boolean {
+            val dx = end.x - (e?.x ?: return false)
+            if (multi || scale > fit || abs(dx) < dp(32) || abs(vx) < abs(vy)) return false
+            turn(if (dx < 0) 1 else -1)
+            return true
+        }
+    })
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) multi = false
+        if (event.pointerCount > 1) multi = true
+        pinch.onTouchEvent(event)
+        gestures.onTouchEvent(event)
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(load)
+        super.onDetachedFromWindow()
+    }
+}

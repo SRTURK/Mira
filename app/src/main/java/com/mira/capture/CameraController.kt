@@ -329,7 +329,7 @@ class CameraController(
 
     // --------------------------------------------------------------- burst
 
-    private class Burst(val dir: File, val settings: CaptureSettings, val base: CaptureResult?) {
+    private class Burst(val dir: File, val settings: CaptureSettings, val base: CaptureResult?, val rotation: Int) {
         var total = 0
         lateinit var scores: Array<DoubleArray>
         val timestamp = System.currentTimeMillis()
@@ -341,9 +341,12 @@ class CameraController(
         var progress = 0
     }
 
-    fun captureBurst(): Boolean {
+    fun captureBurst(deviceAngle: Int): Boolean {
         if (closing || burst != null) return false
-        val b = Burst(JobStore.newJobDir(), settings, lastResult)
+        val rotation = PhotoOrientation.rotation(lens.sensorOrientation, deviceAngle,
+            lens.facing == CameraCharacteristics.LENS_FACING_FRONT)
+        Log.i(TAG, "Orientation sensor=${lens.sensorOrientation} device=$deviceAngle rotation=$rotation")
+        val b = Burst(JobStore.newJobDir(), settings, lastResult, rotation)
         burst = b
         return handler.post {
             if (closing) return@post
@@ -507,14 +510,8 @@ class CameraController(
                 val first = b.first ?: meta.also { first -> b.first = first }
                 require(first.matches(meta)) { "连拍曝光不一致" }
                 b.scores[i] = SrEngine.score(img, sensor, result)
-                val orientation = when (lens.orientationFor()) {
-                    90 -> 6
-                    180 -> 3
-                    270 -> 8
-                    else -> 1
-                }
                 DngCreator(sensor, result).use { creator ->
-                    creator.setOrientation(orientation)
+                    creator.setOrientation(PhotoOrientation.tag(b.rotation))
                     File(b.dir, "input$i.dng").outputStream().buffered(256 * 1024).use { out ->
                         creator.writeImage(out, img)
                     }
@@ -541,7 +538,7 @@ class CameraController(
             frames = b.progress,
             cfa = lens.cfa,
             whiteLevel = lens.whiteLevel,
-            orientation = lens.orientationFor(),
+            orientation = b.rotation,
             lensName = lens.name,
             sensorWidth = lens.sensorSize.width,
             focal35 = lens.focal35,
