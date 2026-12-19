@@ -2,7 +2,13 @@
 
 Mira 是一款 Android 后置 RAW 相机。普通模式拍摄单帧，超分模式自动采集 20～40 帧 RAW，使用 JCam 10.9 的 JSR-Nano 将照片宽高各提升到输入的两倍。
 
-[版本说明](CHANGELOG.md) · [构建指南](DEVELOPMENT.md) · [历史发布](https://github.com/SRTURK/Mira/releases)
+[下载 Mira 2.3 APK](https://github.com/SRTURK/Mira/releases/download/v2.3/Mira-2.3.apk) · [SHA-256](https://github.com/SRTURK/Mira/releases/download/v2.3/SHA256SUMS.txt) · [版本说明](CHANGELOG.md) · [构建指南](DEVELOPMENT.md)
+
+| 主界面 | 滤镜选择 | ISO 调整 | 格式选择 |
+|:---:|:---:|:---:|:---:|
+| ![主界面](docs/screenshots/camera.png) | ![徕卡 M9 滤镜](docs/screenshots/filters.png) | ![ISO 调整](docs/screenshots/controls.png) | ![JPG、RAW 与双格式](docs/screenshots/format.png) |
+
+界面示例使用纯黑取景器，镜头和曝光参数为演示值。
 
 ## 安装
 

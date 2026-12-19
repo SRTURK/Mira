@@ -20,7 +20,10 @@ try {
         $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
         $env:Path = "$gitRoot/usr/bin;$oldPath"
     }
-    cmake -S $uc -B $build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=arm -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF -DBUILD_SHARED_LIBS=ON -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+    # Keep local source paths out of native diagnostic strings.
+    $sourceRoot = (Resolve-Path $uc).Path.Replace('\','/')
+    $map = "-ffile-prefix-map=`"$sourceRoot`"=unicorn"
+    cmake -S $uc -B $build -G Ninja "-DCMAKE_C_FLAGS=$map" "-DCMAKE_CXX_FLAGS=$map" "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=arm -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF -DBUILD_SHARED_LIBS=ON -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
     if ($LASTEXITCODE -ne 0) { throw 'Unicorn configure failed' }
     cmake --build $build --target unicorn --parallel 8
     if ($LASTEXITCODE -ne 0) { throw 'Unicorn build failed' }
