@@ -54,7 +54,7 @@ class Lens(
             val out = routes.mapNotNull { (id, openId) ->
                 try {
                     val info = public[id] ?: manager.getCameraCharacteristics(id)
-                    read(id, openId, info)
+                    if(info.get(CameraCharacteristics.LENS_FACING)==CameraCharacteristics.LENS_FACING_BACK)read(id,openId,info) else null
                 } catch (e: Exception) {
                     android.util.Log.w("MiraCamera", "Cannot read $openId/$id", e)
                     null

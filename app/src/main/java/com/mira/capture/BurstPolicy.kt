@@ -10,12 +10,13 @@ internal object BurstPolicy {
         1_000_000_000L / (2L * focal35).coerceIn(60L, 500L)
 
     fun frames(settings: CaptureSettings, meterNs: Long, meterIso: Int, focal35: Int): Int {
-        val ns = settings.exposureNs ?: meterNs
-        val iso = settings.iso ?: meterIso
+        if(!settings.superRes)return 1
+        val ns = settings.exposureNs ?: settings.iso?.let { (meterNs.toDouble()*meterIso/it).toLong() } ?: meterNs
+        val iso = settings.iso ?: settings.exposureNs?.let { (meterNs.toDouble()*meterIso/it).toInt() } ?: meterIso
         if (ns <= 0 || iso <= 0) return MIN
         // Use the exposure product so changing the preview AE shutter/ISO split
         // alone cannot change the count. A manual shutter is never shortened.
-        val requiredIso = if (settings.manualExposure) iso.toDouble()
+        val requiredIso = if (settings.iso!=null||settings.exposureNs!=null) iso.toDouble()
             else ns.toDouble() * iso / limitNs(focal35)
         return when {
             requiredIso < 125 -> MIN

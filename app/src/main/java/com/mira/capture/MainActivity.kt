@@ -14,6 +14,10 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.graphics.Color
+import com.mira.capture.ui.*
 import android.widget.Toast
 import com.mira.capture.ui.AspectBox
 import com.mira.capture.ui.ControlPanel
@@ -29,7 +33,16 @@ class MainActivity : Activity(), MergeListener {
     private lateinit var overlay: OverlayView
     private lateinit var bar: LensBar
     private lateinit var panel: ControlPanel
-    private lateinit var progress: View
+    private lateinit var root: FrameLayout
+    private lateinit var top: CameraTop
+    private lateinit var frozen: ImageView
+    private var picker: Picker? = null
+    private var angle = 0f
+    private var histogramAt=0L
+    private var peakAt=0L
+    private val peakBitmap by lazy { android.graphics.Bitmap.createBitmap(432,576,android.graphics.Bitmap.Config.ARGB_8888) }
+    private val meterBitmap=android.graphics.Bitmap.createBitmap(72,96,android.graphics.Bitmap.Config.ARGB_8888)
+    private var rotating: android.animation.ValueAnimator? = null
     private var lenses = emptyList<Lens>()
     private var lensIndex = 0
     private var controller: CameraController? = null
@@ -42,7 +55,20 @@ class MainActivity : Activity(), MergeListener {
     private val orientationListener by lazy {
         object : android.view.OrientationEventListener(this@MainActivity) {
             override fun onOrientationChanged(orientation: Int) {
-                deviceAngle = PhotoOrientation.update(deviceAngle, orientation)
+                val next=PhotoOrientation.update(deviceAngle,orientation) ?: return
+                if(next==deviceAngle)return
+                deviceAngle=next
+                var end=-next.toFloat()
+                while(end-angle>180)end-=360
+                while(end-angle< -180)end+=360
+                rotating?.cancel()
+                rotating=top.motion(angle,end,240){
+                    angle=it
+                    top.angle=it
+                    panel.angle=it
+                    overlay.angle=it
+                    for(i in 0 until bar.childCount)bar.getChildAt(i).rotation=it
+                }
             }
         }
     }
@@ -52,6 +78,10 @@ class MainActivity : Activity(), MergeListener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT in 30..34) window.setDecorFitsSystemWindows(false)
+        if(Build.VERSION.SDK_INT>=30){
+            window.attributes=window.attributes.apply{layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS}
+
+        }
         buildUi()
         if (!hasCamera()) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         ProcessingService.listeners.add(this)
@@ -59,50 +89,72 @@ class MainActivity : Activity(), MergeListener {
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF090A0C.toInt())
+        root=FrameLayout(this).apply {setBackgroundColor(0xff131313.toInt())}
+        val column=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        root.addView(column,-1,-1)
+        top=CameraTop(this)
+        preview=TextureView(this)
+        overlay=OverlayView(this)
+        frozen=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_XY;visibility=View.GONE}
+        bar=LensBar(this)
+        box=AspectBox(this).apply{
+            addView(preview)
+            addView(frozen)
+            addView(this@MainActivity.overlay)
+            addView(bar)
         }
+        panel=ControlPanel(this)
+        column.addView(top,-1,1)
+        column.addView(box,LinearLayout.LayoutParams(-1,0,1f))
+        column.addView(panel,-1,1)
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(safe.left, safe.top, safe.right, maxOf(safe.bottom, view.dp(16)))
-            } else {
-                @Suppress("DEPRECATION")
-                view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
-            }
+            val safe=if(Build.VERSION.SDK_INT>=30)insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                else android.graphics.Insets.of(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+            view.setPadding(safe.left,safe.top,safe.right,safe.bottom)
+            val w=resources.displayMetrics.widthPixels-safe.left-safe.right
+            val h=resources.displayMetrics.heightPixels-safe.top-safe.bottom
+            val scale=minOf(w/1200f,h/2220f)
+            top.layoutParams=top.layoutParams.apply{height=(178*scale).toInt()}
+            panel.layoutParams=panel.layoutParams.apply{height=(660*scale).toInt()}
+            val margin=(w*.0467f).toInt()
+            box.layoutParams=(box.layoutParams as LinearLayout.LayoutParams).apply{setMargins(margin,0,margin,0)}
+            column.setPadding(0,0,0,maxOf(0,h-(2289*w/1200f).toInt()))
+            preview.corner(w*.019f);frozen.corner(w*.019f);overlay.corner(w*.019f)
             insets
         }
-        preview = TextureView(this)
-        overlay = OverlayView(this)
-        box = AspectBox(this).apply {
-            addView(preview)
-            addView(this@MainActivity.overlay)
-        }
-        root.addView(box, LinearLayout.LayoutParams(-1, 0, 1f))
-        progress = View(this).apply {
-            setBackgroundColor(GOLD)
-            pivotX = 0f
-            scaleX = 0f
-        }
-        root.addView(progress, -1, root.dp(2))
-        bar = LensBar(this)
-        root.addView(bar, -1, root.dp(50))
-        val prefs = getSharedPreferences("capture", MODE_PRIVATE)
-        settings = settings.copy(output = OutputFormat.restore(prefs.getString("output", null)))
-        panel = ControlPanel(this)
+        val prefs=getSharedPreferences("capture", MODE_PRIVATE)
+        settings=settings.copy(output=OutputFormat.restore(prefs.getString("output",null)),
+            look=Look.restore(prefs.getString("look",null)),superRes=prefs.getBoolean("super",true))
+        top.settings=settings
         panel.album.setOnClickListener {
-            if (controller?.isBusy() != true)
-                startActivity(android.content.Intent(this, AlbumActivity::class.java))
+            if(controller?.isBusy()!=true)startActivity(android.content.Intent(this,AlbumActivity::class.java))
         }
-        root.addView(panel, -1, -2)
         panel.onChange = {
-            if (it.output != settings.output) prefs.edit().putString("output", it.output.name).apply()
-            settings = it
+            prefs.edit().putString("output",it.output.name).putBoolean("super",it.superRes).putString("look",it.look.name).apply()
+            settings=it
+            if(it.focusDiopters==null)overlay.clearPeaks()
+            top.settings=it
+            panel.options(it)
             controller?.updateSettings(it)
         }
-        panel.onShutter = {
+        top.notifyChange={panel.onChange?.invoke(it)}
+        top.onExpand={if(it)panel.collapse()}
+        panel.onReset={confirmSheet("重置参数","确认将当前参数重置为默认参数？","确认"){panel.reset()}}
+        panel.onFilter={
+            top.collapse()
+            if(picker==null){
+                val sheet=Picker(this,settings.look){look->
+                    if(look!=null)panel.onChange?.invoke(settings.copy(look=look))
+                    dismissPicker()
+                }
+                picker=sheet
+                root.addView(sheet,-1,-1)
+                sheet.translationY=root.height.toFloat()
+                sheet.animate().translationY(0f).setDuration(315).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+            }
+        }
+        panel.onShutter = onShutterClick@{
+            if(top.collapse())return@onShutterClick
             if (controller?.captureBurst(deviceAngle ?: 0) == true) {
                 panel.setBurst(0, panel.plannedFrames())
                 overlay.flash()
@@ -110,6 +162,12 @@ class MainActivity : Activity(), MergeListener {
         }
         bar.onSelect = { index ->
             if (index != lensIndex && controller?.isBusy() != true) {
+                if(preview.isAvailable){
+                    frozen.animate().cancel()
+                    frozen.setImageBitmap(preview.getBitmap(24,32))
+                    frozen.alpha=1f
+                    frozen.visibility=View.VISIBLE
+                }
                 closeCamera()
                 lensIndex = index
                 bar.select(index)
@@ -123,10 +181,42 @@ class MainActivity : Activity(), MergeListener {
                 closeCamera()
                 return true
             }
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                val now=android.os.SystemClock.uptimeMillis()
+                if(settings.focusDiopters!=null && now-peakAt>=80 && picker==null && controller?.isBusy()==false){
+                    peakAt=now
+                    preview.getBitmap(peakBitmap)?.let { overlay.showPeaks(it) }
+                }
+                if(now-histogramAt>250 && controller?.isBusy()==false && picker==null){
+                    histogramAt=now
+                    preview.getBitmap(meterBitmap)?.let { overlay.histogram(it) }
+                }
+            }
         }
         setContentView(root)
+        if(Build.VERSION.SDK_INT>=30)root.post{root.windowInsetsController?.hide(WindowInsets.Type.statusBars())}
         root.requestApplyInsets()
+    }
+
+    private fun refreshCover(){
+        val newest=JobStore.list().lastOrNull()
+        val thumb=newest?.let{android.graphics.BitmapFactory.decodeFile(java.io.File(it.dir,"thumb.jpg").path)}
+        if(thumb==null)photos.cover(panel.album)
+        else {panel.album.scaleType=ImageView.ScaleType.CENTER_CROP;panel.album.setImageBitmap(thumb)}
+    }
+
+    private fun dismissPicker(){
+        picker?.let{sheet->
+            sheet.animate().translationY(root.height.toFloat()).setDuration(245).withEndAction{
+                root.removeView(sheet);picker=null
+            }.start()
+        }
+    }
+
+    @Deprecated("legacy navigation")
+    override fun onBackPressed(){
+        if(picker!=null)dismissPicker()
+        else if(!top.collapse()&&!panel.collapse())super.onBackPressed()
     }
 
     private fun hasCamera() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -143,7 +233,7 @@ class MainActivity : Activity(), MergeListener {
         val texture = preview.surfaceTexture ?: return
         if (lenses.isEmpty()) {
             lenses = try {
-                Lens.readAll(getSystemService(CameraManager::class.java))
+                Lens.readAll(getSystemService(CameraManager::class.java)).filter { !it.isFront }
             } catch (e: Exception) {
                 toast("无法读取相机信息")
                 return
@@ -155,6 +245,7 @@ class MainActivity : Activity(), MergeListener {
             lensIndex = lenses.indices.filter { lenses[it].facing == CameraCharacteristics.LENS_FACING_BACK }
                 .minByOrNull { abs(lenses[it].focal35 - 24) } ?: 0
             bar.bind(lenses, lensIndex)
+            box.requestLayout()
         }
         val lens = lenses[lensIndex]
         val size = lens.previewSize
@@ -164,6 +255,8 @@ class MainActivity : Activity(), MergeListener {
         val target = Surface(texture)
         panel.setup(lens, settings)
         overlay.onFocus = if (lens.minFocus > 0) { x, y ->
+            panel.collapse()
+            top.collapse()
             val canFocus = settings.focusDiopters == null && controller?.isBusy() == false
             if (canFocus) controller?.tapFocus(x, y)
             canFocus
@@ -175,6 +268,9 @@ class MainActivity : Activity(), MergeListener {
 
             override fun onOpened() = current {
                 panel.setReady(true)
+                frozen.animate().alpha(0f).setStartDelay(120).setDuration(280).withEndAction{
+                    frozen.visibility=View.GONE;frozen.setImageDrawable(null)
+                }.start()
                 android.util.Log.i("MiraCamera", "Ready ${lens.id} ${lens.name} preview $size")
             }
             override fun onClosed() = current { panel.setReady(false) }
@@ -188,13 +284,13 @@ class MainActivity : Activity(), MergeListener {
                 toast(message)
             }
             override fun onMeter(sample: CameraController.MeterSample) = current {
-                panel.setMeter(sample.iso, sample.exposureNs, sample.focusDiopters)
+                panel.setMeter(sample.iso, sample.exposureNs, sample.focusDiopters,sample.temperature)
             }
             override fun onBurstProgress(done: Int, total: Int) = current { panel.setBurst(done, total) }
             override fun onBurstDone(job: RawJob) {
                 JobStore.enqueue(job)
                 ProcessingService.start(applicationContext)
-                current { panel.setBurst(0, 0) }
+                current { panel.setBurst(0, 0); refreshCover() }
             }
         })
         controller = camera
@@ -217,24 +313,25 @@ class MainActivity : Activity(), MergeListener {
         }
         panel.setBurst(0, 0)
         panel.setReady(false)
+        overlay.clearPeaks()
         overlay.onFocus = null
     }
 
     override fun onStatus(status: MergeStatus) = runOnUiThread {
-        progress.scaleX = if (status.active) status.progress.coerceIn(0f, 1f) else 0f
+        if (!status.active && resumed) refreshCover()
     }
 
     override fun onFailed(message: String) = runOnUiThread { toast("合成失败，$message") }
 
     override fun onSaved() = runOnUiThread {
-        if (resumed) photos.cover(panel.album)
+        if (resumed && JobStore.list().size<=1) photos.cover(panel.album)
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         orientationListener.enable()
-        photos.cover(panel.album)
+        refreshCover()
         openIfReady()
     }
 

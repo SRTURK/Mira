@@ -63,6 +63,20 @@ def prepare(apk, seed):
                 continue
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(z.read(key))
+        for name in z.namelist():
+            if name.startswith("assets/spektra/") and not name.endswith("/"):
+                dst = main / name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(z.read(name))
+        for kernel in ("raw", "edge", "highlight", "range"):
+            name = "libjtl" + kernel + ".so"
+            (libs/name).write_bytes(z.read("lib/arm64-v8a/" + name))
+        jtl = zipfile.ZipFile(io.BytesIO(z.read("assets/jtl-runtime.zip")))
+        (assets/"vivid").mkdir(exist_ok=True)
+        for item in ("srgb.icc",):
+            (assets/"vivid"/item).write_bytes(jtl.read("jtl/assets/"+item))
+        for item in ("landscape_control.onnx", "portrait_control.onnx", "paired.bin"):
+            (assets/"vivid"/item).write_bytes(jtl.read("jtl/assets/vivid/"+item))
         jsr = zipfile.ZipFile(io.BytesIO(z.read("assets/jsr-sf-runtime.zip")))
         (assets/"NEIF-LICENSE.txt").write_bytes(jsr.read("NEIF-LICENSE.txt"))
         delta = model_delta(z.read("assets/n7v5/prior.tflite"),z.read("assets/n7v5/prior-compatible.tflite"))

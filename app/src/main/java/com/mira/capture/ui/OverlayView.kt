@@ -37,6 +37,53 @@ class OverlayView @JvmOverloads constructor(
         invalidate()
     }
 
+    var angle=0f
+        set(value){field=value;invalidate()}
+    private val samples=IntArray(72*96)
+    private val bins=IntArray(32)
+    private val graph=Paint(Paint.ANTI_ALIAS_FLAG)
+    fun histogram(bitmap:android.graphics.Bitmap){
+        bitmap.getPixels(samples,0,72,0,0,72,96)
+        bins.fill(0)
+        for(pixel in samples)bins[(Color.red(pixel)*3+Color.green(pixel)*6+Color.blue(pixel))/80]++
+        invalidate()
+    }
+
+    private var peaks: android.graphics.Bitmap? = null
+    private val edges by lazy { IntArray(432*576) }
+    private val luminance by lazy { IntArray(432*576) }
+    private val peakPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val bounds = RectF()
+
+    fun clearPeaks() {
+        peaks = null
+        invalidate()
+    }
+
+    fun showPeaks(frame: android.graphics.Bitmap) {
+        val w = frame.width
+        val h = frame.height
+        val pixels = edges
+        val y = luminance
+        frame.getPixels(pixels,0,w,0,0,w,h)
+        for (i in pixels.indices) {
+            val rgb = pixels[i]
+            y[i] = (Color.green(rgb)*6 + Color.red(rgb)*3 + Color.blue(rgb))/10
+        }
+        pixels.fill(0)
+        // A steep local edge with high curvature rejects broad, defocused transitions.
+        for (row in 1 until h-1) for (col in 1 until w-1) {
+            val i = row*w+col
+            val dx = kotlin.math.abs(y[i+1]-y[i-1])
+            val dy = kotlin.math.abs(y[i+w]-y[i-w])
+            val lap = kotlin.math.abs(4*y[i]-y[i-1]-y[i+1]-y[i-w]-y[i+w])
+            if (dx+dy>52 && lap>38) pixels[i] = 0x00ff3020 or (min(225,lap*2) shl 24)
+        }
+        frame.setPixels(pixels,0,w,0,0,w,h)
+        peaks = frame
+        invalidate()
+    }
+
     fun flash() {
         flashAt = SystemClock.uptimeMillis()
         invalidate()
@@ -44,6 +91,27 @@ class OverlayView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
+        peaks?.let {
+            bounds.set(0f,0f,width.toFloat(),height.toFloat())
+            canvas.drawBitmap(it,null,bounds,peakPaint)
+        }
+        val unit=width/1088f
+        val heightMax=bins.maxOrNull()?:0
+        if(heightMax>0){
+            canvas.save()
+            canvas.scale(unit,unit)
+            canvas.translate(132f,77f)
+            canvas.rotate(angle)
+            if(kotlin.math.abs(kotlin.math.sin(Math.toRadians(angle.toDouble())))>.5)canvas.translate(55f,0f)
+            graph.color=0x42000000
+            canvas.drawRoundRect(-110f,-43f,110f,43f,14f,14f,graph)
+            graph.color=Color.WHITE
+            bins.forEachIndexed{i,v->
+                val x=-94f+i*6
+                canvas.drawRect(x,31f-62f*v/heightMax,x+4f,32f,graph)
+            }
+            canvas.restore()
+        }
         // focus reticle
         if (focusX >= 0 && now - focusAt < 1600) {
             val t = (now - focusAt) / 1600f
@@ -96,6 +164,6 @@ class OverlayView @JvmOverloads constructor(
     private fun dp(v: Float) = v * resources.displayMetrics.density
 
     companion object {
-        const val ACCENT = 0xFFE8C27A.toInt()
+        const val ACCENT = 0xFFFFFFFF.toInt()
     }
 }

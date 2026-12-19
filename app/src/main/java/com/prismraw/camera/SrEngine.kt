@@ -194,7 +194,7 @@ internal object SrEngine {
             val w = 2 * width
             val h = 2 * height
             val registered: Int
-            val format = job.settings.output
+            val format = if (job.settings.filtered) com.mira.capture.OutputFormat.RAW else job.settings.output
             val stats: DoubleArray
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val encoded = File(dir, "encoded.jpg")
@@ -227,6 +227,12 @@ internal object SrEngine {
                 update(0.96f, "封装 RAW")
                 LinearDng.pack(context, job, width * 2, height * 2, phase, stats)
             } else null
+            if (job.settings.filtered) {
+                File(dir, "develop.json").writeText(JSONObject()
+                    .put("offset", stats[17].toLong()).put("black", stats[18])
+                    .put("scale", stats[19]).put("phase", JSONArray(phase))
+                    .put("meta", reference.metadata).toString())
+            }
             return Result(jpeg, dng, w, h, job.frames, registered)
         } finally {
             engine.stopAlignment()

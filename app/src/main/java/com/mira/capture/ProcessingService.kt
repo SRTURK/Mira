@@ -1,6 +1,6 @@
 package com.mira.capture
 
-import com.prismraw.camera.SrEngine
+import android.os.PowerManager
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,7 +12,7 @@ import android.os.IBinder
 import android.util.Log
 import java.util.concurrent.CopyOnWriteArrayList
 
-data class MergeStatus(val active: Boolean, val progress: Float, val label: String, val queued: Int)
+data class MergeStatus(val active: Boolean, val progress: Float, val label: String, val queued: Int, val id:Long=0)
 
 interface MergeListener {
     fun onStatus(status: MergeStatus)
@@ -22,7 +22,7 @@ interface MergeListener {
 
 /**
  * Background merge queue. The camera UI hands over a finished RAW burst and goes straight back to
- * shooting; this service works through the FIFO one job at a time and only writes the final JPEG.
+ * shooting; this service publishes only the selected outputs in capture order.
  */
 class ProcessingService : Service() {
 
@@ -42,7 +42,10 @@ class ProcessingService : Service() {
             }
         }
 
+        @Volatile var current = MergeStatus(false,0f,"",0)
+            private set
         fun broadcast(status: MergeStatus) {
+            current = status
             listeners.forEach { it.onStatus(status) }
         }
     }
@@ -69,11 +72,16 @@ class ProcessingService : Service() {
     private fun drain() {
         while (true) {
             val job = JobStore.peek() ?: break
-            broadcast(MergeStatus(true, 0f, "读取 RAW", JobStore.list().size))
+            broadcast(MergeStatus(true, 0f, "读取 RAW", JobStore.list().size,job.id))
             notify("合成中", 0.05f)
+            // Bound the lock to this job, even if a vendor driver stops responding.
+            val cpu=getSystemService(PowerManager::class.java).newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,"Mira:Develop")
+            cpu.setReferenceCounted(false)
             try {
-                val result = SrEngine.merge(this, job) { progress, label ->
-                    broadcast(MergeStatus(true, progress, label, JobStore.list().size))
+                cpu.acquire(10*60*1000L)
+                val result = com.prismraw.camera.Develop.process(this, job) { progress, label ->
+                    broadcast(MergeStatus(true, progress, label, JobStore.list().size,job.id))
                     notify(label, progress)
                 }
                 val uri = PhotoSink.save(this, job, result)
@@ -81,14 +89,14 @@ class ProcessingService : Service() {
                     listeners.forEach { it.onFailed("写入相册失败") }
                 } else {
                     listeners.forEach { it.onSaved() }
-                    Log.i(TAG, "Saved ${job.settings.output.label} ${result.frames} frames, ${result.width}x${result.height}")
+                    Log.i(TAG, "Saved ${job.settings.savedFormat.label} ${result.frames} frames, ${result.width}x${result.height}")
                 }
             } catch (e: Throwable) {
                 if (e is VirtualMachineError && e !is OutOfMemoryError) throw e
                 Log.e(TAG, "merge failed", e)
                 listeners.forEach { it.onFailed(e.message ?: "合成失败") }
             } finally {
-                JobStore.remove(job)
+                try { JobStore.remove(job) } finally { if(cpu.isHeld)cpu.release() }
             }
         }
         broadcast(MergeStatus(false, 0f, "", 0))

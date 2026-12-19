@@ -11,8 +11,8 @@ android {
         applicationId = "com.mira.capture"
         minSdk = 29
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.8.3"
+        versionCode = 18
+        versionName = "2.3"
     }
 
     androidResources { noCompress += listOf("tflite", "bin") }
@@ -68,4 +68,3 @@ dependencies {
     implementation(fileTree("libs") { include("*.jar") })
     testImplementation("junit:junit:4.13.2")
 }
-

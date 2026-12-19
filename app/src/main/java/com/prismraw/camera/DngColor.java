@@ -24,6 +24,29 @@ final class DngColor {
   double[][] m=matrix(p.getJSONArray("calibration"));
   return empty(m)?diagonal(new double[]{1,1,1}):m;
  }
+ // JTL spectral decoding uses the profile closest to D65, independent of AsShotNeutral.
+ static double[] fixedBasis(JSONObject meta)throws Exception{
+  JSONArray profiles=meta.getJSONArray("profiles");
+  double best=Double.POSITIVE_INFINITY;
+  JSONObject profile=null;
+  for(int i=0;i<profiles.length();i++){
+   JSONObject p=profiles.getJSONObject(i);
+   if(empty(matrix(p.getJSONArray("color"))))continue;
+   double distance;
+   try{distance=Math.abs(6504-temp(p.optInt("illuminant")));}catch(IllegalArgumentException ignored){distance=10000;}
+   if(distance<best){profile=p;best=distance;}
+  }
+  if(profile==null)throw new IllegalArgumentException("DNG 缺少颜色矩阵");
+  double[] analog=new double[3];
+  for(int i=0;i<3;i++)analog[i]=meta.getJSONArray("analog").getDouble(i);
+  double[][] xyz={{.4124564,.3575761,.1804375},{.2126729,.7151522,.0721750},{.0193339,.1191920,.9503041}};
+  double[][] cam=product(diagonal(analog),product(calibration(profile),product(matrix(profile.getJSONArray("color")),xyz)));
+  double scale=cam[1][0]+cam[1][1]+cam[1][2];
+  if(!(scale>0))throw new IllegalArgumentException("DNG 绿色通道无效");
+  double[] out=flat(ColorMath.inverse(cam));
+  for(int i=0;i<out.length;i++)out[i]*=scale;
+  return out;
+ }
  static double[] cameraToProphoto(JSONObject meta,EditRecipe recipe)throws Exception{
   JSONArray ps=meta.getJSONArray("profiles");JSONObject p1=ps.getJSONObject(0),p2=ps.getJSONObject(1);if(empty(matrix(p1.getJSONArray("color"))))p1=p2;
   if(empty(matrix(p2.getJSONArray("color")))||p2.getInt("illuminant")==0)p2=p1;

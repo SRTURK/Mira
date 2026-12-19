@@ -1,5 +1,6 @@
 """Compare the packaged inference and registration components to the supplied APK."""
 import hashlib
+import io
 import struct
 import sys
 from pathlib import Path
@@ -29,7 +30,10 @@ with ZipFile(source) as original, ZipFile(target) as built:
     paths.difference_update({compat, delta})
     paths.update(["assets/srgb.icc", "assets/lcnn.bin", "assets/lcnn.param"])
     assert "assets/registration.zip" not in built.namelist()
-    assert not any("libpython" in p or "libjtl" in p or "openblas" in p for p in paths)
+    assert not any("libpython" in p or "openblas" in p for p in paths)
+    assert {p for p in paths if "libjtl" in p} == {
+        "lib/arm64-v8a/libjtl" + n + ".so" for n in ("raw","highlight","edge","range")
+    }
     # Verify every loadable ARM64 ELF segment, including the C++ process and OpenCV.
     # QNN also ships signed Hexagon DSP binaries, which are not loaded by Android.
     count = 0
@@ -54,6 +58,30 @@ with ZipFile(source) as original, ZipFile(target) as built:
         count += 1
     print(count, "ARM64 ELF files aligned for 16 KiB pages")
     paths.remove("lib/arm64-v8a/libMiraAlign.so")
+    worker = "lib/arm64-v8a/libMiraVivid.so"
+    assert built.read(worker) == (project / "app/src/main/jniLibs/arm64-v8a/libMiraVivid.so").read_bytes()
+    paths.remove(worker)
+    with ZipFile(io.BytesIO(original.read("assets/jtl-runtime.zip"))) as jtl:
+        for name in ("srgb.icc",):
+            assert digest(jtl, "jtl/assets/"+name) == digest(built, "assets/vivid/"+name)
+        for name in ("landscape_control.onnx", "portrait_control.onnx", "paired.bin"):
+            path = "assets/vivid/" + name
+            assert digest(jtl, "jtl/" + path) == digest(built, path), name
+    for stock in ("kodak_portra_400", "kodak_ektar_100", "kodak_gold_200", "fujifilm_pro_400h"):
+        path = "assets/spektra/profiles/" + stock + ".json"
+        assert digest(original, path) == digest(built, path), stock
+    for name,sha in (("bayer","0cb885f67d8d1fac3dc1ccc93b748275a7962ef22cd95259c6207a98b9e09e2f"),
+                     ("tile","587ec20865d15228a674a53998db9c4fa2264af32fe56436a8f8a6d691c0fe0b")):
+        assert hashlib.sha256(built.read("assets/vivid/"+name+".onnx")).hexdigest()==sha
+    print("JTL spectral and four Spektrafilm profiles verified")
+    film = "lib/arm64-v8a/libspektra.so"
+    assert built.read(film) == (project / "app/src/main/jniLibs/arm64-v8a/libspektra.so").read_bytes()
+    paths.remove(film)
+    uc = "lib/arm64-v8a/libunicorn.so"
+    assert built.read(uc) == (project / "app/src/main/jniLibs/arm64-v8a/libunicorn.so").read_bytes()
+    paths.remove(uc)
+    assert digest(built,"assets/spectral/meter.bin") == "b38850f7a79b1119f4a6f5b1c3a87046635b0b1f2fe8f11e7f4f1b5f18771f65"
+    assert not any(n.lower().endswith((".dll",".exe")) for n in built.namelist())
     cv = "lib/arm64-v8a/libopencv_java4.so"
     assert built.read(cv) == (project / "app/src/main/jniLibs/arm64-v8a/libopencv_java4.so").read_bytes()
     paths.remove(cv)

@@ -44,6 +44,8 @@ data class RawJob(
         put("focalMm", focalMm.toDouble())
         put("aperture", aperture.toDouble())
         put("output", settings.output.name)
+        put("superRes", settings.superRes)
+        put("look", settings.look.name)
         put("iso", settings.iso ?: -1)
         put("exposure", settings.exposureNs ?: -1L)
         put("ev", settings.ev.toDouble())
@@ -73,6 +75,8 @@ data class RawJob(
                 focalMm = o.optDouble("focalMm", 0.0).toFloat(),
                 aperture = o.optDouble("aperture", 0.0).toFloat(),
                 settings = CaptureSettings(
+                    superRes = o.optBoolean("superRes", true),
+                    look = Look.restore(o.optString("look")),
                     output = OutputFormat.restore(o.optString("output")),
                     ev = o.optDouble("ev", 0.0).toFloat(),
                     iso = o.optInt("iso", -1).takeIf { it > 0 },
@@ -102,7 +106,7 @@ object FrameSidecar {
 object JobStore {
     private lateinit var root: File
     private val pending = ArrayList<RawJob>()
-    private val listeners = ArrayList<(List<RawJob>) -> Unit>()
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<(List<RawJob>) -> Unit>()
 
     val burstsRoot: File get() = File(root, "bursts")
     private val indexPath: File get() = File(root, "queue.json")
@@ -114,7 +118,7 @@ object JobStore {
         pending.clear()
         if (indexPath.isFile) {
             try {
-                val arr = JSONArray(indexPath.readText())
+                val arr = JSONArray(android.util.AtomicFile(indexPath).readFully().toString(Charsets.UTF_8))
                 for (i in 0 until arr.length()) {
                     val job = RawJob.fromJson(burstsRoot, arr.getJSONObject(i))
                     if (job.dir.isDirectory) pending.add(job)
@@ -175,7 +179,15 @@ object JobStore {
         val arr = JSONArray()
         pending.forEach { arr.put(it.toJson()) }
         try {
-            indexPath.writeText(arr.toString())
+            val index=android.util.AtomicFile(indexPath)
+            val stream=index.startWrite()
+            try{
+                stream.write(arr.toString().toByteArray())
+                index.finishWrite(stream)
+            }catch(e:Exception){
+                index.failWrite(stream)
+                throw e
+            }
         } catch (_: Exception) {
         }
     }

@@ -27,6 +27,11 @@ class AspectBox(context: Context) : FrameLayout(context) {
         }
         for (i in 0 until childCount) {
             val child = getChildAt(i)
+            if(child is LensBar){
+                child.measure(MeasureSpec.makeMeasureSpec(minOf((childW*.106f*child.childCount).toInt(),(childW*.93f).toInt()),MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec((childW*.106f).toInt(),MeasureSpec.EXACTLY))
+                continue
+            }
             child.measure(
                 MeasureSpec.makeMeasureSpec(childW, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(childH, MeasureSpec.EXACTLY)
@@ -43,7 +48,7 @@ class AspectBox(context: Context) : FrameLayout(context) {
             val w = child.measuredWidth
             val h = child.measuredHeight
             val x = (cw - w) / 2
-            val y = (ch - h) / 2
+            val y = if(child is LensBar)(ch+getChildAt(0).measuredHeight)/2-h-(getChildAt(0).measuredWidth*.028f).toInt() else (ch-h)/2
             child.layout(x, y, x + w, y + h)
         }
     }

@@ -46,7 +46,8 @@ class CameraController(
     data class MeterSample(
         val iso: Int,
         val exposureNs: Long,
-        val focusDiopters: Float
+        val focusDiopters: Float,
+        val temperature:Int
     )
 
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -263,7 +264,9 @@ class CameraController(
             val iso = reading.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
             val exp = reading.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
             val focus = reading.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
-            listener.onMeter(MeterSample(iso, exp, focus))
+            val gains=reading.get(CaptureResult.COLOR_CORRECTION_GAINS)
+            val kelvin=if(gains!=null) (5000f*kotlin.math.sqrt(gains.blue/gains.red.coerceAtLeast(.01f))/50).roundToInt().coerceIn(40,160)*50 else 0
+            listener.onMeter(MeterSample(iso, exp, focus,kelvin))
         }
     }
 
@@ -353,17 +356,17 @@ class CameraController(
             try {
                 val pixels = lens.rawSize.width.toLong() * lens.rawSize.height
                 val queued = JobStore.list().maxOfOrNull {
-                    BurstPolicy.workspace(it.width.toLong() * it.height, it.indices.size, it.settings.output.raw)
+                    BurstPolicy.workspace(it.width.toLong() * it.height, it.indices.size, it.settings.output.raw||it.settings.filtered)
                 } ?: 0L
-                val fit = BurstPolicy.capacity(b.dir.usableSpace, pixels, queued, b.settings.output.raw)
-                val requested = BurstPolicy.frames(b.settings,
+                val fit = BurstPolicy.capacity(b.dir.usableSpace, pixels, queued, b.settings.output.raw||b.settings.filtered)
+                val requested = if (!b.settings.superRes) 1 else BurstPolicy.frames(b.settings,
                     b.base?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0,
                     b.base?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0, lens.focal35)
-                check(fit >= BurstPolicy.MIN) { "临时空间不足，无法采集 20 帧" }
-                b.total = minOf(requested, fit)
+                check(if (b.settings.superRes) fit >= BurstPolicy.MIN else b.dir.usableSpace > pixels*24 + maxOf(queued, 500000000L)) { "临时空间不足，无法采集 20 帧" }
+                b.total = if (requested == 1) 1 else minOf(requested, fit)
                 b.scores = Array(b.total) { DoubleArray(12) }
                 listener.onBurstProgress(0, b.total)
-                if (b.settings.manualExposure) submit(b, IntArray(0)) else samplePreview(b)
+                samplePreview(b)
             } catch (e: Exception) {
                 failBurst("拍摄失败，${e.message}")
             }
@@ -383,12 +386,17 @@ class CameraController(
                 failBurst("拍摄失败，${e.message}")
             }
         }
-        handler.postDelayed({ send(IntArray(0)) }, b, 60L)
+        handler.postDelayed({ send(IntArray(0)) }, b, 120L)
         try {
             android.view.PixelCopy.request(preview, bmp, { result ->
                 if (!sent && result == android.view.PixelCopy.SUCCESS) {
                     val pixels = IntArray(96 * 72)
                     bmp.getPixels(pixels, 0, 96, 0, 0, 96, 72)
+                    runCatching {
+                        val thumb=android.graphics.Bitmap.createScaledBitmap(bmp,72,96,true)
+                        File(b.dir, "thumb.jpg").outputStream().use { thumb.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+                        thumb.recycle()
+                    }
                     send(pixels)
                 } else send(IntArray(0))
                 bmp.recycle()
@@ -408,10 +416,13 @@ class CameraController(
         val st = b.settings
         val base = b.base
         // Freeze exposure / WB / focus for the whole burst from the settled preview state.
-        val iso = st.iso ?: base?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 200
-        val ns = st.exposureNs ?: base?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_000_000L
+        val meteredIso=base?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 200
+        val meteredNs=base?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_000_000L
+        val product=meteredNs.toDouble()*meteredIso
+        val iso=st.iso?:st.exposureNs?.let{(product/it).roundToInt().coerceIn(lens.isoRange?:50..12800)}?:meteredIso
+        val ns=st.exposureNs?:st.iso?.let{(product/it).toLong().coerceIn(lens.exposureRange?:125000L..1000000000L)}?:meteredNs
         val lockFocus = st.focusDiopters ?: base?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
-        val exposure = if (st.manualExposure) SrEngine.Exposure(ns, iso, null)
+        val exposure = if (st.iso!=null || st.exposureNs!=null || !st.superRes) SrEngine.Exposure(ns, iso, null)
             else SrEngine.exposure(lens, ns, iso, pixels)
         b.exposure = exposure
         val lockExp = exposure.ns
@@ -509,7 +520,7 @@ class CameraController(
                 if (i == 0) b.reference = meta
                 val first = b.first ?: meta.also { first -> b.first = first }
                 require(first.matches(meta)) { "连拍曝光不一致" }
-                b.scores[i] = SrEngine.score(img, sensor, result)
+                if (b.total > 1) b.scores[i] = SrEngine.score(img, sensor, result)
                 DngCreator(sensor, result).use { creator ->
                     creator.setOrientation(PhotoOrientation.tag(b.rotation))
                     File(b.dir, "input$i.dng").outputStream().buffered(256 * 1024).use { out ->
@@ -529,7 +540,7 @@ class CameraController(
 
     private fun finishBurst(b: Burst) {
         check(burst === b && b.progress == b.total)
-        val selection = SrEngine.rank(b.scores)
+        val selection = if (b.total == 1) SrEngine.Selection(intArrayOf(0), floatArrayOf(1f)) else SrEngine.rank(b.scores)
         val job = RawJob(
             id = b.timestamp,
             dir = b.dir,

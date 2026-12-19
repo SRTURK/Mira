@@ -81,11 +81,11 @@ internal object PhotoSink {
             val exposureNs = meta.exposureNs
             e.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
             e.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL ?: "Android")
-            e.setAttribute(ExifInterface.TAG_SOFTWARE, "Mira 1.8")
+            e.setAttribute(ExifInterface.TAG_SOFTWARE, "Mira 2.3")
             e.setAttribute(ExifInterface.TAG_DATETIME, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.id)))
             e.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.id)))
             e.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "${result.frames} frames, ${result.registered} registered")
-            e.setAttribute(ExifInterface.TAG_ORIENTATION, PhotoOrientation.tag(job.orientation).toString())
+            e.setAttribute(ExifInterface.TAG_ORIENTATION, (if(job.settings.look.usesJtl) ExifInterface.ORIENTATION_NORMAL else PhotoOrientation.tag(job.orientation)).toString())
             if (iso > 0) e.setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, iso.toString())
             if (exposureNs > 0) {
                 e.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (exposureNs / 1e9).toString())

@@ -26,12 +26,17 @@ internal class ZoomPhotoView(context: Context, private val library: PhotoLibrary
     private var w = 0
     private var h = 0
     private var multi = false
+    var drag: ((Float)->Unit)?=null
+    var lift: ((Float)->Unit)?=null
+    private var origin=0f
+    private var flung=false
     private var revision = 0
     private val load = Runnable { loadDetail() }
 
     fun bind(item: Photo?, source: PhotoLibrary.Preview? = null) {
         removeCallbacks(load)
         revision++
+        scale=1f;fit=1f
         photo = item
         preview = source
         detail = null
@@ -126,6 +131,7 @@ internal class ZoomPhotoView(context: Context, private val library: PhotoLibrary
             return true
         }
         override fun onScale(d: ScaleGestureDetector): Boolean {
+            if(photo?.job!=null||preview==null)return true
             zoom(scale*d.scaleFactor, lastX, lastY, d.focusX-lastX, d.focusY-lastY)
             lastX = d.focusX
             lastY = d.focusY
@@ -136,6 +142,7 @@ internal class ZoomPhotoView(context: Context, private val library: PhotoLibrary
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (preview==null||photo?.job!=null)return true
             if (scale > fit) fitImage() else zoom(if (fit < 1f) 1f else fit*2,
                 e.x, e.y, width/2f-e.x, height/2f-e.y)
             return true
@@ -148,18 +155,25 @@ internal class ZoomPhotoView(context: Context, private val library: PhotoLibrary
             return true
         }
         override fun onFling(e: MotionEvent?, end: MotionEvent, vx: Float, vy: Float): Boolean {
-            val dx = end.x - (e?.x ?: return false)
+            val dx = end.rawX - (e?.rawX ?: return false)
             if (multi || scale > fit || abs(dx) < dp(32) || abs(vx) < abs(vy)) return false
+            flung=true
             turn(if (dx < 0) 1 else -1)
             return true
         }
     })
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) multi = false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            origin=event.rawX;multi=false;flung=false
+        }
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) drag?.invoke(0f)
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && !multi && scale<=fit)drag?.invoke(event.rawX-origin)
         if (event.pointerCount > 1) multi = true
         pinch.onTouchEvent(event)
         gestures.onTouchEvent(event)
+        if (!flung&&!multi&&scale<=fit&&event.actionMasked==MotionEvent.ACTION_UP)lift?.invoke(event.rawX-origin)
+        if(event.actionMasked==MotionEvent.ACTION_CANCEL)lift?.invoke(0f)
         return true
     }
 
