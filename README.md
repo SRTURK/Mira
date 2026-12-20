@@ -16,27 +16,6 @@ Mira 是一款 Android 后置 RAW 相机。拍摄与显影均在设备上完成�
 
 界面演示图来自 Andrew Parlette 的 [Schwabacher Landing Sunrise](https://commons.wikimedia.org/wiki/File:Schwabacher_Landing_Sunrise_-_Grand_Teton_National_Park_-_Flickr_-_aparlette.jpg)（[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)）。取景框按比例裁切，调节页显示全图。图片仅用于展示界面，非 Mira 实拍。
 
-## 与 JCam 11.3 的简测
-
-在同一台真我 RMX3800（Android 15）上使用后置主摄，固定机位，关闭滤镜。启动时间取三次强制停止后 `am start -W` 的 TotalTime 中位数。超分从发送快门指令计到应用报告保存完成，每种设置各拍一次，均输出约 5033 万像素的 JPG 和 DNG。
-
-| 项目 | JCam 11.3 | Mira 2.7 |
-| --- | ---: | ---: |
-| APK 下载大小 | 572.2 MB | 237.8 MB |
-| APK 加安装目录中的原生库 | 965.5 MB | 503.0 MB |
-| 冷启动至首屏 | 151 ms | 161 ms |
-| 20 帧超分双格式 | 18.66 秒 | 17.25 秒 |
-| 20 帧成片 JPG / DNG | 7.3 / 152.4 MB | 7.2 / 188.3 MB |
-
-**安装包缩小约 58%，APK 加原生库少占约 463 MB。** 按十进制 MB 统计，未计模型缓存、系统编译文件和用户照片。Mira 精简了推理组件，配准由 C++ 完成，模型无损压缩，无需随包携带 Python 运行环境。
-
-本次 20 帧测试中，Mira 从拍摄到保存少用约 1.4 秒，但启动略慢，DNG 也较大。两次采集的曝光、预热状态不同，单次结果不代表普遍提速。JCam 自动测光约 ISO 106、1/24 秒，Mira 固定 ISO 100、快门约 1/23 秒。Mira 全自动在同一场景选择了 30 帧，耗时 26.2 秒。首屏时间不代表相机已就绪。
-
-**操作上的变化**
-
-- JCam 这次超分处理时提示可拍单帧普通 DNG。Mira 采集结束后可继续拍下一组超分，按顺序后台合成。队列容量受可用空间和内存限制。
-- 右上角直接切换普通、超分、夜景和输出格式。只留 JPG 时，这次 20 帧样片可少存约 188.3 MB 的 DNG。
-- 相册把同组 JPG 和 RAW 合为一页。一次选择多张 RAW 即可统一套用滤镜与调节参数，原片不变。
 
 ## 安装
 
