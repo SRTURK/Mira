@@ -8,7 +8,6 @@ class MiraApp : Application() {
     override fun onCreate() {
         super.onCreate()
         SrEngine.init(this)
-        MomentKey.init(this)
         JobStore.init(this)
     }
 }

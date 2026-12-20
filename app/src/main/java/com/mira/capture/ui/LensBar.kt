@@ -104,7 +104,6 @@ class CameraTop(context:Context):View(context){
     var settings=CaptureSettings()
         set(value){field=value;invalidate()}
     var onTools:(()->Unit)?=null
-    var onAccount:(()->Unit)?=null
     var notifyChange:((CaptureSettings)->Unit)?=null
     var onExpand:((Boolean)->Unit)?=null
     var angle=0f
@@ -139,22 +138,8 @@ class CameraTop(context:Context):View(context){
         val fmt=settings.savedFormat
         val mode=settings.modeLabel
         if(amount<1){
-            if(onAccount!=null){
-                c.save()
-                c.translate(108f*u,y)
-                c.rotate(angle)
-                c.scale(u,u)
-                p.color=Color.argb((255*(1-amount)).toInt(),255,255,255)
-                p.style=Paint.Style.STROKE
-                p.strokeWidth=5f
-                c.drawCircle(0f,0f,40f,p)
-                c.drawCircle(0f,-10f,13f,p)
-                c.drawArc(-27f,10f,27f,50f,190f,160f,false,p)
-                p.style=Paint.Style.FILL
-                c.restore()
-            }
             c.save()
-            c.translate((if(onAccount==null)108f else 286f)*u,y)
+            c.translate(108f*u,y)
             c.rotate(angle)
             c.scale(u,u)
             p.color=Color.argb((255*(1-amount)).toInt(),255,255,255)
@@ -185,8 +170,7 @@ class CameraTop(context:Context):View(context){
             val t=(e.x/width).coerceIn(0f,.9999f)
             when(open){
                 0->when{
-                    t<.162f->(onAccount?:onTools)?.invoke()
-                    t<.34f && onAccount!=null->onTools?.invoke()
+                    t<.162f->onTools?.invoke()
                     t<.60f->Unit
                     t<.786f->transition(1)
                     !settings.filtered->transition(2)

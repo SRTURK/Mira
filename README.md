@@ -1,6 +1,6 @@
-# Mira 2.6
+# Mira 2.7
 
-Mira 是一款 Android 后置 RAW 相机。右上角可选择普通、超分或夜景。
+Mira 是一款 Android 后置 RAW 相机。拍摄与显影均在设备上完成，无需联网和账号。右上角可选择普通、超分或夜景。
 
 | 模式 | 采集 | 输出 |
 | --- | --- | --- |
@@ -8,13 +8,35 @@ Mira 是一款 Android 后置 RAW 相机。右上角可选择普通、超分或�
 | 超分 | 自动 20～40 帧 | JSR-Nano，宽高各两倍，线性 RGB RAW |
 | 夜景 | 固定 20 帧 | Night 601750，原尺寸，线性 RGB RAW |
 
-[下载 Mira 2.6 APK](https://github.com/SRTURK/Mira/releases/download/v2.6/Mira-2.6.apk) · [SHA-256](https://github.com/SRTURK/Mira/releases/download/v2.6/SHA256SUMS.txt) · [版本说明](CHANGELOG.md) · [构建指南](DEVELOPMENT.md)
+[下载 Mira 2.7 APK](https://github.com/SRTURK/Mira/releases/download/v2.7/Mira-2.7.apk) · [SHA-256](https://github.com/SRTURK/Mira/releases/download/v2.7/SHA256SUMS.txt) · [版本说明](CHANGELOG.md) · [构建指南](DEVELOPMENT.md)
 
-| 主界面 | 滤镜选择 | ISO 调整 | 格式选择 |
+| 主界面 | 滤镜选择 | 设置 | 相册调节 |
 |:---:|:---:|:---:|:---:|
-| ![主界面](docs/screenshots/camera.png) | ![徕卡 M9 滤镜](docs/screenshots/filters.png) | ![ISO 调整](docs/screenshots/controls.png) | ![JPG、RAW 与双格式](docs/screenshots/format.png) |
+| ![超分与双格式取景](docs/screenshots/camera.png) | ![徕卡 M9 滤镜](docs/screenshots/filters.png) | ![拍摄与后台设置](docs/screenshots/settings.png) | ![RAW 显影调节](docs/screenshots/adjust.png) |
 
-图为 2.3 界面示例，取景器已遮黑。
+界面演示图来自 Andrew Parlette 的 [Schwabacher Landing Sunrise](https://commons.wikimedia.org/wiki/File:Schwabacher_Landing_Sunrise_-_Grand_Teton_National_Park_-_Flickr_-_aparlette.jpg)（[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)）。取景框按比例裁切，调节页显示全图。图片仅用于展示界面，非 Mira 实拍。
+
+## 与 JCam 11.3 的简测
+
+在同一台真我 RMX3800（Android 15）上使用后置主摄，固定机位，关闭滤镜。启动时间取三次强制停止后 `am start -W` 的 TotalTime 中位数。超分从发送快门指令计到应用报告保存完成，每种设置各拍一次，均输出约 5033 万像素的 JPG 和 DNG。
+
+| 项目 | JCam 11.3 | Mira 2.7 |
+| --- | ---: | ---: |
+| APK 下载大小 | 572.2 MB | 237.8 MB |
+| APK 加安装目录中的原生库 | 965.5 MB | 503.0 MB |
+| 冷启动至首屏 | 151 ms | 161 ms |
+| 20 帧超分双格式 | 18.66 秒 | 17.25 秒 |
+| 20 帧成片 JPG / DNG | 7.3 / 152.4 MB | 7.2 / 188.3 MB |
+
+**安装包缩小约 58%，APK 加原生库少占约 463 MB。** 按十进制 MB 统计，未计模型缓存、系统编译文件和用户照片。Mira 精简了推理组件，配准由 C++ 完成，模型无损压缩，无需随包携带 Python 运行环境。
+
+本次 20 帧测试中，Mira 从拍摄到保存少用约 1.4 秒，但启动略慢，DNG 也较大。两次采集的曝光、预热状态不同，单次结果不代表普遍提速。JCam 自动测光约 ISO 106、1/24 秒，Mira 固定 ISO 100、快门约 1/23 秒。Mira 全自动在同一场景选择了 30 帧，耗时 26.2 秒。首屏时间不代表相机已就绪。
+
+**操作上的变化**
+
+- JCam 这次超分处理时提示可拍单帧普通 DNG。Mira 采集结束后可继续拍下一组超分，按顺序后台合成。队列容量受可用空间和内存限制。
+- 右上角直接切换普通、超分、夜景和输出格式。只留 JPG 时，这次 20 帧样片可少存约 188.3 MB 的 DNG。
+- 相册把同组 JPG 和 RAW 合为一页。一次选择多张 RAW 即可统一套用滤镜与调节参数，原片不变。
 
 ## 安装
 
@@ -37,13 +59,21 @@ Mira 是一款 Android 后置 RAW 相机。右上角可选择普通、超分或�
 
 点按快门右侧的滤镜按钮，左右滑动并点「应用」。普通模式从单帧 RAW 显影，超分和夜景先合成再显影。六款滤镜均只保存 JPG。切回「无」即可恢复之前的保存格式。
 
-徕卡一瞬 M9 是独立的云端选项。可分享版默认隐藏它和小米账号入口。在「设置 → 云端 → 云端密钥」导入单行 UTF-8 文本文件后，返回相机即可登录小米账号。选择一瞬 M9 拍摄会将照片上传显影。移除密钥后两个入口再次隐藏。见[云端接入说明](docs/moment-cloud.md)。
-
 ## 相册
 
 点按快门左侧缩略图查看 Mira 拍摄的照片。左右滑动翻页，双指缩放，双击切换 1:1 与全图，放大后单指拖动。Mira DNG 放大后读取 16 位原图块，显示色调可能与内嵌预览不同。
 
 同一次拍摄的 JPG 和 RAW 合并成一页，点顶部切换。上滑查看参数，支持分享、从 RAW 重新显影和批量显影。新 JPG 单独保存，长按可对照底片。删除只作用于当前文件。
+
+点「显影」直接进入调节，默认显示原色。在底部切换滤镜会保留参数。按住滑杆右侧的对比按钮查看原色，松开回到当前效果。左上角可撤回、前进，右上角可重置当前项或全部调节。保存会生成原尺寸 JPG，保留 RAW。批量显影以第一张预览，整批应用同一组设置。
+
+| 分组 | 调节项 |
+| --- | --- |
+| 影调 | 智能美化、曝光、亮度、对比度、光感、高光、阴影、白色色阶、黑色色阶 |
+| 颜色 | 饱和度、自然饱和度、曲线、HSL、色调分离、色温、色调、褪色 |
+| 细节 | 颗粒、锐化、降噪、晕影、色散、噪点 |
+
+智能美化根据平均亮度自动调节影调、对比度和自然饱和度。
 
 ## 图像处理
 

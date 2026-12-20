@@ -14,13 +14,14 @@ android {
         applicationId = "com.mira.capture"
         minSdk = 29
         targetSdk = 36
-        versionCode = 25
-        versionName = "2.6"
+        versionCode = 26
+        versionName = "2.7"
     }
 
     androidResources { noCompress += listOf("tflite") }
     packaging.jniLibs {
         useLegacyPackaging = true
+        excludes += "**/libmbraw.so"
         keepDebugSymbols += "**/*.so"
     }
 
@@ -64,6 +65,26 @@ val compileAlignment by tasks.registering(Exec::class) {
         "-lJCamDarktableAE", "-o", output)
     doFirst { output.parentFile.mkdirs() }
 }
+val compileAdjust by tasks.registering(Exec::class) {
+    val output = nativeOut.get().file("arm64-v8a/libMiraAdjust.so").asFile
+    val cpp = file("src/main/adjust")
+    inputs.dir(cpp)
+    inputs.property("ndk", android.ndkVersion!!)
+    outputs.file(output)
+    val os = System.getProperty("os.name")
+    val host = when {
+        os.startsWith("Windows") -> "windows-x86_64"
+        os.startsWith("Mac") -> "darwin-x86_64"
+        else -> "linux-x86_64"
+    }
+    val compiler = if (os.startsWith("Windows")) "clang++.exe" else "clang++"
+    workingDir(cpp)
+    executable(ndkRoot.get().file("toolchains/llvm/prebuilt/$host/bin/$compiler").asFile)
+    args("--target=aarch64-linux-android29", "-std=c++17", "-O3", "-fPIC", "-shared",
+        "-static-libstdc++", "-Wall", "-Wextra", "-Wl,-z,max-page-size=16384",
+        "-s", "adjust.cpp", "-ljnigraphics", "-o", output)
+    doFirst { output.parentFile.mkdirs() }
+}
 android.sourceSets.getByName("main").jniLibs.directories.add(nativeOut.get().asFile.path)
 // Group the four byte positions of each float before APK deflation.
 // Keep the imported files untouched so a rebuild needs no external tools.
@@ -71,11 +92,9 @@ val modelAssets = layout.projectDirectory.dir("src/main/assets")
 val packedAssets = layout.buildDirectory.dir("generated/packedAssets")
 val modelPaths = listOf("vivid/paired.bin", "n7v5/prior.tflite")
 val packModels by tasks.registering(Sync::class) {
-    val shareable = providers.gradleProperty("shareable").orNull == "true"
-    inputs.property("shareable", shareable)
     from(modelAssets) {
         exclude(modelPaths)
-        if (shareable) exclude("secret.txt")
+        exclude("secret.txt", "profile.bin", "codec.bin")
     }
     into(packedAssets)
     inputs.files(modelPaths.map { modelAssets.file(it) })
@@ -115,7 +134,7 @@ val packModels by tasks.registering(Sync::class) {
     }
 }
 android.sourceSets.getByName("main").assets.setSrcDirs(listOf(packedAssets))
-tasks.named("preBuild") { dependsOn(compileAlignment,packModels) }
+tasks.named("preBuild") { dependsOn(compileAlignment,compileAdjust,packModels) }
 
 dependencies {
     implementation(fileTree("libs") { include("*.jar") })

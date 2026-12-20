@@ -198,10 +198,8 @@ int packDng(int argc,char **argv) {
     main[254]=number(1);
     if (ifstream("night.flag").good()) {
         main[270]=text("Night 601750, 20 frames");
-        main[305]=text("Mira 2.6");
-    } else {
-        main[305]=text("Mira 2.0");
     }
+    main[305]=text("Mira 2.7");
     main[330]=main[34665]=number(0);
     main[50706]={1,4,{1,4,0,0}};
     main[50707]={1,4,{1,1,0,0}};

@@ -171,7 +171,6 @@ class MainActivity : Activity(), MergeListener {
             panel.options(it)
             controller?.updateSettings(it)
         }
-        refreshMoment()
         top.notifyChange={panel.onChange?.invoke(it)}
         top.onExpand={if(it)panel.collapse()}
         panel.onReset={confirmSheet("重置参数","确认将当前参数重置为默认参数？","确认"){panel.reset()}}
@@ -181,7 +180,6 @@ class MainActivity : Activity(), MergeListener {
                 val sheet=Picker(this,settings.look){look->
                     if(look!=null)panel.onChange?.invoke(settings.copy(look=look))
                     dismissPicker()
-                    if(look?.moment==true && !MomentSession.mayBeSignedIn(this)) toast(FailureReason.LOGIN)
                 }
                 picker=sheet
                 root.addView(sheet,-1,-1)
@@ -191,11 +189,6 @@ class MainActivity : Activity(), MergeListener {
         }
         panel.onShutter = onShutterClick@{
             if(top.collapse())return@onShutterClick
-            if(settings.look.moment && !MomentSession.mayBeSignedIn(this)){
-                toast(FailureReason.LOGIN)
-                top.onAccount?.invoke()
-                return@onShutterClick
-            }
             if (controller?.captureBurst(deviceAngle ?: 0) == true) {
                 panel.setBurst(0, panel.plannedFrames())
                 if(haptic)panel.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -394,21 +387,11 @@ class MainActivity : Activity(), MergeListener {
         if (resumed && JobStore.list().size<=1) photos.cover(panel.album)
     }
 
-    private fun refreshMoment(){
-        val enabled=MomentCloud.available
-        top.onAccount=if(enabled)({startActivity(android.content.Intent(this,LoginActivity::class.java))}) else null
-        top.invalidate()
-        if(!enabled && settings.look.moment){
-            panel.onChange?.invoke(settings.copy(look=Look.NONE))
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         resumed = true
         if(!ProcessingService.current.active && JobStore.peek()!=null)ProcessingService.start(this)
         readOptions()
-        refreshMoment()
         if(controller!=null)scheduleEngine()
         guides.resume(true)
         orientationListener.enable()

@@ -81,12 +81,10 @@ with ZipFile(source) as original, ZipFile(target) as built:
         count += 1
     print(count, "ARM64 ELF files aligned for 16 KiB pages")
     paths.remove("lib/arm64-v8a/libMiraAlign.so")
+    paths.remove("lib/arm64-v8a/libMiraAdjust.so")
     worker = "lib/arm64-v8a/libMiraVivid.so"
     assert built.read(worker) == (project / "app/src/main/jniLibs/arm64-v8a/libMiraVivid.so").read_bytes()
     paths.remove(worker)
-    bridge="lib/arm64-v8a/libmbraw.so"
-    assert built.read(bridge)==(project/"app/src/main/jniLibs/arm64-v8a/libmbraw.so").read_bytes()
-    paths.remove(bridge)
     with ZipFile(io.BytesIO(original.read("assets/jtl-runtime.zip"))) as jtl:
         for name in ("srgb.icc",):
             assert digest(jtl, "jtl/assets/"+name) == digest(built, "assets/vivid/"+name)
@@ -122,5 +120,5 @@ with ZipFile(source) as original, ZipFile(target) as built:
     assert built.read("assets/sharpness.dex") == (project / "app/src/main/assets/sharpness.dex").read_bytes()
     assert b"Lcom/prismraw/camera/N7Job;" in built.read("classes.dex")
     print("Compiled N7 and sharpness bytecode verified")
-    assert "assets/secret.txt" not in built.namelist(), "Local configuration included. Do not distribute this APK."
+    assert not {"assets/secret.txt","assets/profile.bin","assets/codec.bin","lib/arm64-v8a/libmbraw.so"}.intersection(built.namelist()), "Local configuration included. Do not distribute this APK."
 

@@ -10,7 +10,6 @@ class PhotoNameTest {
         val names = Look.entries.associateWith { PhotoSink.uniqueName(base, it) { false } }
         assertEquals(names.size, names.values.toSet().size)
         assertEquals(base, names[Look.NONE])
-        assertEquals("${base}_MomentM9", names[Look.MOMENT_M9])
         assertEquals("${base}_LeicaM9", names[Look.M9])
         assertEquals("${base}_LeicaM10-R", names[Look.M10R])
         assertEquals("${base}_Gold200", names[Look.GOLD])

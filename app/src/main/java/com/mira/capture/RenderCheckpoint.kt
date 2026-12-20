@@ -26,7 +26,8 @@ internal object RenderCheckpoint {
             return cached
         }
         marker.delete()
-        val rendered=Develop.process(context,job,update)
+        val rendered=if(job.sourceUri!=null) Adjustments.export(context,job,update)
+            else Develop.process(context,job,update)
         val result=if(job.sourceUri==null)rendered else rendered.copy(
             frames=job.originalFrames.takeIf{it>0}?:if(job.settings.multiFrame)0 else 1,
             registered=job.originalRegistered.takeIf{it>0}?:if(job.settings.multiFrame)0 else 1)

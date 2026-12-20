@@ -68,7 +68,6 @@ internal object PhotoSink {
     }
     fun suffix(look:Look) = when (look) {
             Look.NONE -> ""
-            Look.MOMENT_M9 -> "_MomentM9"
             Look.M9 -> "_LeicaM9"
             Look.M10R -> "_LeicaM10-R"
             Look.GOLD -> "_Gold200"
@@ -94,14 +93,14 @@ internal object PhotoSink {
             val exposureNs = meta.exposureNs
             e.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
             e.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL ?: "Android")
-            e.setAttribute(ExifInterface.TAG_SOFTWARE, "Mira 2.6")
+            e.setAttribute(ExifInterface.TAG_SOFTWARE, "Mira 2.7")
             e.setAttribute(ExifInterface.TAG_DATETIME, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.shotTime)))
             e.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.shotTime)))
             if(result.frames>0)e.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION,
                 (if(job.settings.night)"Night 601750, " else "")+"${result.frames} frames, ${result.registered} registered")
             val nativeNight=job.settings.night && !job.settings.filtered && job.sourceUri==null
             val swap=nativeNight && job.orientation%180!=0
-            e.setAttribute(ExifInterface.TAG_ORIENTATION, (if(nativeNight || job.settings.look.usesJtl || job.settings.look.moment) ExifInterface.ORIENTATION_NORMAL else PhotoOrientation.tag(job.orientation)).toString())
+            e.setAttribute(ExifInterface.TAG_ORIENTATION, (if(nativeNight || job.settings.look.usesJtl) ExifInterface.ORIENTATION_NORMAL else PhotoOrientation.tag(job.orientation)).toString())
             if (iso > 0) e.setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, iso.toString())
             if (exposureNs > 0) {
                 e.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (exposureNs / 1e9).toString())

@@ -15,13 +15,10 @@ enum class Look(val title: String, val badge: String, val film: Int) {
     NONE("无", "无", -2),
     M9("徕卡 M9", "M9", -3), M10R("徕卡 M10-R", "M10-R", -4),
     GOLD("柯达 Gold 200", "G200", 1),
-    EKTAR("柯达 Ektar 100", "E100", 2), PORTRA("柯达 Portra 400", "P400", 0), PRO("富士 Pro 400H", "400H", 3),
-    MOMENT_M9("徕卡一瞬 M9", "M9", -5);
-    val moment get() = this == MOMENT_M9
+    EKTAR("柯达 Ektar 100", "E100", 2), PORTRA("柯达 Portra 400", "P400", 0), PRO("富士 Pro 400H", "400H", 3);
     val usesJtl get() = this == M9 || this == M10R
     companion object {
-        val pickerOrder = listOf(NONE, MOMENT_M9) + entries.filter { it != NONE && !it.moment }
-        fun visible(cloud:Boolean) = if(cloud)pickerOrder else pickerOrder.filterNot{it.moment}
+        val pickerOrder = entries
         fun restore(value: String?) = entries.find { it.name == value } ?: NONE
     }
 }

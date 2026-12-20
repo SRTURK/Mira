@@ -48,7 +48,7 @@ class AlbumActivity : Activity(),MergeListener {
     private val count by lazy { label("") }
     private val remove by lazy { ToolIcon(this,"删除"){confirm()} }
     private val share by lazy{ToolIcon(this,"分享"){sharePhoto()}}
-    private val edit by lazy{ToolIcon(this,"显影"){source?.let{negative->chooseLook(listOf(negative)){refresh(null)}}}}
+    private val edit by lazy{ToolIcon(this,"显影"){source?.let{negative->editRaw(listOf(negative)){refresh(null)}}}}
     private val details by lazy{ToolIcon(this,"信息"){showInfo()}}
     private val batch by lazy{ToolIcon(this,"批量显影"){
         startActivity(Intent(this,RawBatchActivity::class.java).putExtra("start",source?.uri?.toString()))
@@ -125,15 +125,10 @@ class AlbumActivity : Activity(),MergeListener {
         restored=state?.getString("uri")
         rawSelected=state?.getBoolean("raw")?:false
     }
-    private var retryLogin:RawJob?=null
     private var restored:String?=null
     override fun onStart(){
         super.onStart()
         foreground=true
-        retryLogin?.let { job ->
-            retryLogin=null
-            if(MomentCloud.available && MomentSession.mayBeSignedIn(this) && JobStore.resume(job)) ProcessingService.start(this)
-        }
         ProcessingService.listeners.add(this)
         JobStore.addListener(changes)
         restored?.let { refresh(it);restored=null }
@@ -228,15 +223,9 @@ class AlbumActivity : Activity(),MergeListener {
         }
         if(job!=null && held){
             count.setTextColor(GOLD)
-            val missing=job.settings.look.moment && !MomentCloud.available
-            val login=!missing && job.waitReason==FailureReason.LOGIN
-            count.text=if(missing)"导入密钥" else if(login)"登录小米账号" else if(job.waitReason=="保存失败")"重新保存" else "重新处理"
+            count.text=if(job.waitReason=="保存失败")"重新保存" else "重新处理"
             count.setOnClickListener {
-                if(missing)startActivity(android.content.Intent(this,SettingsActivity::class.java))
-                else if(login) {
-                    startActivity(android.content.Intent(this,LoginActivity::class.java))
-                    retryLogin=job
-                } else if(JobStore.paused)taskMenu(job)
+                if(JobStore.paused)taskMenu(job)
                 else if(JobStore.resume(job)) ProcessingService.start(this)
             }
         }
@@ -271,12 +260,7 @@ class AlbumActivity : Activity(),MergeListener {
     private fun updateStatus(s:MergeStatus){
         val job=current?.job?:return
         job.waitReason?.let{
-            message.text=when{
-                job.settings.look.moment && !MomentCloud.available->"等待导入密钥"
-                it!="已封装"->it
-                !MomentCloud.available->"已封装 · 等待云端接入"
-                else->"已封装"
-            }
+            message.text=it
             return
         }
         val running=s.active&&s.id==job.id

@@ -30,7 +30,6 @@ internal fun Activity.queueMenu(){
         val holdReason=job.waitReason
         val state=when {
             job.stopRequested -> "正在停止"
-            job.settings.look.moment && !MomentCloud.available -> "等待导入密钥"
             holdReason!=null -> holdReason
             job===active && current.id==job.id -> (current.progress*100).toInt().toString()+"%"
             paused -> "已暂停"
@@ -49,17 +48,10 @@ internal fun Activity.taskMenu(job:RawJob){
     val active=JobStore.active===job
     if(active && current.id==job.id)sheet.row("进度",current.description())
     if(held!=null){
-        val missing=job.settings.look.moment && !MomentCloud.available
-        sheet.row("状态",if(missing)"等待导入密钥" else held)
-        if(missing){
-            sheet.action("导入密钥",true){startActivity(Intent(this,SettingsActivity::class.java))}
-        }else if(held==FailureReason.LOGIN && !MomentSession.mayBeSignedIn(this)){
-            sheet.action("登录小米账号",true){startActivity(Intent(this,LoginActivity::class.java))}
-        }else{
-            sheet.action(if(held=="保存失败")"重新保存" else "继续处理",true){
-                if(JobStore.resume(job)){
-                    if(JobStore.paused)JobStore.setPaused(this,false) else ProcessingService.start(this)
-                }
+        sheet.row("状态",held)
+        sheet.action(if(held=="保存失败")"重新保存" else "继续处理",true){
+            if(JobStore.resume(job)){
+                if(JobStore.paused)JobStore.setPaused(this,false) else ProcessingService.start(this)
             }
         }
         val derived=job.sourceUri!=null
@@ -80,7 +72,6 @@ internal fun Activity.taskMenu(job:RawJob){
             sheet.action(text,detail=if(derived)"保留原图" else "保留底片"){
                 confirmSheet(text+"？",when{
                     derived -> "不会修改原始 RAW"
-                    job.settings.look.moment -> "保留本地任务。已提交的云端处理可能继续。"
                     else -> "可在相册继续处理"
                 },text){
                     if(!JobStore.stop(job))Toast.makeText(this,"照片已在保存",Toast.LENGTH_SHORT).show()

@@ -35,7 +35,7 @@ class ControlPanel(context:Context):FrameLayout(context) {
     private var ready=false
     private var busy=false
     private var fraction=0f
-    private val buttons=CaptureButtons(medium,context)
+    private val buttons=CaptureButtons(medium)
     private var shutterDown=false
     private var filterDown=false
     private var release:android.animation.ValueAnimator?=null

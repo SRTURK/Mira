@@ -10,30 +10,19 @@ import android.widget.*
 import com.mira.capture.ui.*
 import java.util.concurrent.Executors
 
-internal fun Activity.chooseLook(raws:List<Photo>,after:()->Unit={}){
+internal fun Activity.editRaw(raws:List<Photo>,after:()->Unit={}){
     if(raws.isEmpty())return
-    val sheet=ActionSheet(this,if(raws.size==1)"RAW 显影" else "批量显影  ·  "+raws.size+" 张")
-    for(look in RawImport.looks){
-        val title=if(look==Look.NONE)"原色" else look.title
-        sheet.action(title,detail=when{
-            look.usesJtl -> "JTL"
-            look==Look.NONE -> "JPG"
-            else -> "SPEKTRA"
-        }){
-            RawImport.enqueue(this,raws,look){count->
-                if(!isDestroyed && !isFinishing){
-                    val text=when(count){
-                        0->"无法读取底片"
-                        raws.size->"$count 张已加入显影队列"
-                        else->"已加入 $count 张，另有 "+(raws.size-count)+" 张无法读取"
-                    }
-                    Toast.makeText(this,text,Toast.LENGTH_SHORT).show()
-                    if(count>0)after()
-                }
+    AdjustmentEditor(this,raws){count->
+        if(!isDestroyed && !isFinishing){
+            val message=when(count){
+                0->"无法读取底片"
+                raws.size->"$count 张已加入显影队列"
+                else->"已加入 $count 张，另有 "+(raws.size-count)+" 张无法读取"
             }
+            Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+            if(count>0)after()
         }
-    }
-    sheet.show()
+    }.show()
 }
 
 class RawBatchActivity:Activity(){
@@ -45,12 +34,12 @@ class RawBatchActivity:Activity(){
     private val cache=object:LruCache<String,Bitmap>(16*1024*1024){
         override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
     }
-    private val apply by lazy{caption("选择滤镜",16f,WHITE,true).apply{
+    private val apply by lazy{caption("调节",16f,WHITE,true).apply{
         gravity=Gravity.CENTER
         background=roundFill(GOLD,24)
         setOnClickListener{
             val batch=files.filter{it.uri.toString() in selected}.sortedBy{it.taken}
-            chooseLook(batch){finish()}
+            editRaw(batch){finish()}
         }
     }}
     private val all by lazy{caption("全选",15f).apply{
@@ -107,7 +96,7 @@ class RawBatchActivity:Activity(){
     private fun refresh(){
         apply.isEnabled=selected.isNotEmpty()
         apply.alpha=if(selected.isEmpty()).42f else 1f
-        apply.text=if(selected.isEmpty())"选择底片" else "选择滤镜  ·  "+selected.size
+        apply.text=if(selected.isEmpty())"选择底片" else "调节  ·  "+selected.size
         all.text=if(selected.size==files.size && files.isNotEmpty())"取消全选" else "全选"
         adapter.notifyDataSetChanged()
     }

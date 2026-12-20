@@ -36,14 +36,12 @@ data class RawJob(
     internal fun checkRunning(){
         if(stopRequested)throw java.util.concurrent.CancellationException()
     }
-    var autoSubmit=false
     fun toJson(): JSONObject = JSONObject().apply {
         put("sourceUri",sourceUri)
         put("shotTime",shotTime)
         put("originalFrames",originalFrames)
         put("originalRegistered",originalRegistered)
         put("wait",if(stopRequested)"已停止" else waitReason)
-        put("autoSubmit",autoSubmit)
         put("id", id)
         put("dir", dir.name)
         put("width", width)
@@ -158,15 +156,7 @@ object JobStore {
                     if (lookName.isNotEmpty() && Look.entries.none { it.name == lookName }) continue
                     if(!item.optString("dir").matches(Regex("[a-f0-9]{8}")) || item.optInt("frames") !in 1..BurstPolicy.MAX) continue
                     val job = RawJob.fromJson(burstsRoot, item)
-                    job.autoSubmit=arr.getJSONObject(i).optBoolean("autoSubmit",false)
                     job.waitReason=item.optString("wait").takeIf{it.isNotBlank()}
-                    if(job.settings.look.moment && job.waitReason=="已封装" &&
-                        File(job.dir,"moment.zip").isFile && !File(job.dir,"bridge").isDirectory)job.waitReason=null
-                    if(job.settings.look.moment && job.waitReason=="已封装" &&
-                        runCatching { MomentCloud.provider?.autoSubmitAllowed(job.settings.look.badge) == true }.getOrDefault(false)) {
-                        job.waitReason=null
-                    }
-                    if(job.settings.look.moment && !MomentCloud.available && job.waitReason==null)job.waitReason="等待导入密钥"
                     if (job.dir.isDirectory && !File(job.dir,"finished").exists()) pending.add(job)
                 }
             } catch (e: Exception) {
@@ -192,9 +182,7 @@ object JobStore {
                 if(item.getString("dir")!=dir.name || Look.entries.none{it.name==item.optString("look")}) return@forEach
                 if(item.getInt("frames") !in 1..BurstPolicy.MAX) return@forEach
                 val job=RawJob.fromJson(burstsRoot,item)
-                val packaged=job.settings.look.moment && (File(dir,"bridge").isDirectory ||
-                    File(dir,"moment.zip").isFile || File(dir,"moment.jpg").isFile)
-                if(!packaged && job.sourceUri==null && !(0 until job.frames).all { File(dir,"input$it.dng").length()>0 }) return@forEach
+                if(job.sourceUri==null && !(0 until job.frames).all { File(dir,"input$it.dng").length()>0 }) return@forEach
                 job.waitReason="已恢复底片"
                 pending.add(job)
             }
@@ -202,7 +190,7 @@ object JobStore {
         // Partial private copies can be recreated. A complete archive or rendered
         // output must survive a process restart even if the index was interrupted.
         for(job in pending){
-            for(name in listOf("source.part","raster.part","receive.part","rendered.json.new"))File(job.dir,name).delete()
+            for(name in listOf("source.part","raster.part","rendered.json.new"))File(job.dir,name).delete()
         }
         pending.sortBy { it.id }
         persist()
@@ -222,9 +210,6 @@ object JobStore {
 
     @Synchronized
     fun enqueue(job: RawJob) {
-        if(job.settings.look.moment)job.autoSubmit=runCatching {
-            MomentCloud.provider?.autoSubmitAllowed(job.settings.look.badge)==true
-        }.getOrDefault(false)
         pending.removeAll { it.dir.name == job.dir.name }
         pending.add(job)
         persist()

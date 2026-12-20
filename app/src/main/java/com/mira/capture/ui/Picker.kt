@@ -50,7 +50,7 @@ internal class Picker(context:Context, initial:Look, private val close:(Look?)->
     private val outlinePath=Path()
     private val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val digits=font(true)
-    private val looks=Look.visible(com.mira.capture.MomentCloud.available)
+    private val looks=Look.pickerOrder
     private var index=looks.indexOf(initial).coerceAtLeast(0)
     private var pos=index.toFloat()
     private var start=0f
@@ -70,8 +70,7 @@ internal class Picker(context:Context, initial:Look, private val close:(Look?)->
     private val u get()=width/1200f
     private val h get()=height/u
     private val stride get()=min(968f,(h-1120)*.75f+54).coerceAtLeast(300f)
-    private val descriptions=listOf("保留原色，可选择 JPG、RAW 或双格式。","KAF-18500 光谱响应与机身白平衡。","M10-R 估计光谱响应与机身白平衡。","温暖的金黄色调，适合晴天和日常街景。","饱和的色彩，适合建筑与风光。","柔和的肤色与细腻的明暗过渡。","轻盈的色彩与清透的绿色。",
-        "徕卡 M9 相机风格，以鲜活色彩、清晰的细节、浓郁的日光色温，打造 CCD 标志性的质感，将日常场景定格为永恒的瞬间")
+    private val descriptions=listOf("保留原色，可选择 JPG、RAW 或双格式。","KAF-18500 光谱响应与机身白平衡。","M10-R 估计光谱响应与机身白平衡。","温暖的金黄色调，适合晴天和日常街景。","饱和的色彩，适合建筑与风光。","柔和的肤色与细腻的明暗过渡。","轻盈的色彩与清透的绿色。")
     init{setBackgroundColor(Color.BLACK);isClickable=true}
     override fun onDraw(c:Canvas){
         c.save();c.scale(u,u)
@@ -96,9 +95,6 @@ internal class Picker(context:Context, initial:Look, private val close:(Look?)->
             c.clipPath(outlinePath)
             val stock=looks[i]
             p.alpha=255
-            if(stock.moment){
-                c.drawBitmap(car,null,rect,p)
-            }else{
             p.colorFilter=filters[stock.ordinal]
             c.drawBitmap(car,null,rect,p);p.colorFilter=null
             p.color=0xff171719.toInt()
@@ -108,7 +104,6 @@ internal class Picker(context:Context, initial:Look, private val close:(Look?)->
             c.drawRoundRect(bx-cw*.132f,by-ch*.068f,bx+cw*.132f,by+ch*.068f,cw*.024f,cw*.024f,p)
             p.typeface=digits
             p.center(c,stock.badge,bx,by,cw*.073f)
-            }
             c.restore()
             if(i==index){
                 p.color=WHITE;p.style=Paint.Style.STROKE;p.strokeWidth=10f
@@ -122,22 +117,10 @@ internal class Picker(context:Context, initial:Look, private val close:(Look?)->
         }
         p.typeface=Typeface.DEFAULT
         p.center(c,looks[index].title,600f,625+ch,51f)
-        if(looks[index].moment){
-            p.textAlign=Paint.Align.LEFT
-            p.color=0xffbdbdbd.toInt()
-            p.textSize=((h-ch-955f)/4.2f).coerceIn(26f,42f)
-            val text=descriptions[looks[index].ordinal]
-            var offset=0
-            var baseline=725f+ch
-            while(offset<text.length){
-                val n=p.breakText(text,offset,text.length,true,960f,null).coerceAtLeast(1)
-                c.drawText(text,offset,offset+n,120f,baseline,p)
-                offset+=n;baseline+=p.textSize*1.35f
-            }
-        }else p.center(c,descriptions[looks[index].ordinal],600f,711+ch,42f,0xffbdbdbd.toInt())
+        p.center(c,descriptions[looks[index].ordinal],600f,711+ch,42f,0xffbdbdbd.toInt())
         p.color=0xff252525.toInt()
         c.drawRoundRect(90f,h-245,1110f,h-93,48f,48f,p)
-        p.center(c,if(looks[index].moment && !com.mira.capture.MomentCloud.available)"应用 · 等待云端接入" else "应用",600f,h-169,50f)
+        p.center(c,"应用",600f,h-169,50f)
         c.restore()
     }
     override fun onTouchEvent(e:MotionEvent):Boolean{

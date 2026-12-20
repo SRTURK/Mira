@@ -32,8 +32,7 @@ internal object QueuePolicy {
 
     fun required(job:RawJob):Long {
         val dir=job.dir
-        if(File(dir,"rendered.json").isFile || File(dir,"moment.jpg").isFile)return 64*MB
-        if(File(dir,"bridge").isDirectory)return 160*MB
+        if(File(dir,"rendered.json").isFile)return 64*MB
         val pixels=job.width.toLong()*job.height
         val scratch=when {
             job.sourceUri!=null && job.settings.multiFrame -> {

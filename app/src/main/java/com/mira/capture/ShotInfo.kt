@@ -73,7 +73,7 @@ internal data class ShotInfo(
                         }).order(java.nio.ByteOrder.LITTLE_ENDIAN).float.toDouble())
                     }
                 }
-                if(!raw && (job.settings.look.usesJtl || job.settings.look.moment))item.put("angle",0)
+                if(!raw && job.settings.look.usesJtl)item.put("angle",0)
                 val file=record(context,uri)
                 val stream=file.startWrite()
                 try{stream.write(item.toString().toByteArray());file.finishWrite(stream)}

@@ -138,11 +138,7 @@ class ProcessingService : Service() {
                 val update:(Float,String)->Unit = { fraction, stage ->
                     val now=android.os.SystemClock.elapsedRealtime()
                     val progress=maxOf(lastProgress,fraction.coerceIn(0f,1f))
-                    val label=when {
-                        job.stopRequested -> "正在停止"
-                        job.settings.look.moment && fraction in 0.775f..0.936f -> "云端显影"
-                        else -> stage
-                    }
+                    val label=if(job.stopRequested)"正在停止" else stage
                     val changed=label!=lastLabel
                     if(changed || progress-lastProgress>=.01f || now-lastNotification>=1000){
                         val eta=if(job.stopRequested)null else QueuePolicy.remaining(now-started,progress,typical)
@@ -156,12 +152,7 @@ class ProcessingService : Service() {
                     }
                 }
                 job.checkRunning()
-                val result=if(job.settings.look.moment)MomentPipeline.run(this,job,update)
-                    else RenderCheckpoint.process(this,job,update)
-                if(result==null){
-                    hold="已封装"
-                    continue
-                }
+                    val result=RenderCheckpoint.process(this,job,update)
                 JobStore.beginPublish(job)
                 update(.99f,"保存照片")
                 val elapsed=android.os.SystemClock.elapsedRealtime()-started
@@ -177,8 +168,7 @@ class ProcessingService : Service() {
             } catch (e: Throwable) {
                 if (e is VirtualMachineError && e !is OutOfMemoryError) throw e
                 if(job.stopRequested)continue
-                val reason=FailureReason.describe(e,job.settings.look.moment)
-                if(reason==FailureReason.LOGIN)MomentSession.record(this,false)
+                val reason=FailureReason.describe(e)
                 hold=reason
                 Log.e(TAG,reason+" ("+e.javaClass.simpleName+")")
                 listeners.forEach { it.onFailed("$reason，已保留任务") }

@@ -15,7 +15,7 @@ internal object Develop {
         bitmap: Bitmap, single: ByteBuffer?, calibration: DoubleArray, film: Int, progress: Progress)
     private external fun trimFilm()
     private var filmUsed=false
-    fun idle(){
+    @Synchronized fun idle(){
         if(filmUsed){trimFilm();filmUsed=false}
     }
     class Progress(private val update: (Float,String)->Unit, private val start: Float,private val job:RawJob) {
@@ -87,7 +87,7 @@ internal object Develop {
         } finally { NativeRaw.close(raw) }
     }
 
-    fun process(context: Context, job: RawJob, update: (Float,String)->Unit): SrEngine.Result {
+    @Synchronized fun process(context: Context, job: RawJob, update: (Float,String)->Unit): SrEngine.Result {
         val settings = job.settings
         val filter = settings.look
         val format = settings.savedFormat

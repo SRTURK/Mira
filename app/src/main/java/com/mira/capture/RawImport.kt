@@ -12,9 +12,25 @@ import java.util.concurrent.atomic.AtomicLong
 internal object RawImport {
     private val worker=Executors.newSingleThreadExecutor()
     private val lastId=AtomicLong()
-    val looks=Look.pickerOrder.filterNot { it.moment }
+    val looks=Look.pickerOrder
 
-    fun enqueue(context:Context,photos:List<Photo>,look:Look,done:(Int)->Unit) {
+    fun create(app:Context,photo:Photo,look:Look,dir:File):RawJob {
+        val info=ShotInfo.read(app,photo)
+        val linear=app.contentResolver.openFileDescriptor(photo.uri,"r")!!.let { fd ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use{stream->
+                runCatching { MiraRaw(stream.channel) }.isSuccess
+            }
+        }
+        val id=lastId.updateAndGet{maxOf(System.currentTimeMillis(),it+1)}
+        val job=RawJob(id,dir,info.width,info.height,1,"",0,info.rotation,"RAW",
+            0f,info.equivalent,info.aperture,CaptureSettings(superRes=linear && !info.night,night=linear && info.night,look=look),
+            focalMm=info.focal,sourceUri=photo.uri.toString(),shotTime=info.time.takeIf{it>0}?:id,
+            originalFrames=info.frames,originalRegistered=info.registered)
+        FrameSidecar.write(File(dir,"f0.json"),FrameMeta(info.ns,info.iso))
+        return job
+    }
+
+    fun enqueue(context:Context,photos:List<Photo>,look:Look,adjustments:Adjustments,base:File,done:(Int)->Unit) {
         require(look in looks)
         val app=context.applicationContext
         worker.execute {
@@ -23,24 +39,15 @@ internal object RawImport {
                 if(!photo.raw || photo.job!=null)continue
                 val dir=JobStore.newJobDir()
                 try {
-                    val info=ShotInfo.read(app,photo)
-                    val linear=app.contentResolver.openFileDescriptor(photo.uri,"r")!!.let { fd ->
-                        android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use{stream->
-                            runCatching { MiraRaw(stream.channel) }.isSuccess
-                        }
-                    }
-                    val id=lastId.updateAndGet{maxOf(System.currentTimeMillis(),it+1)}
-                    val job=RawJob(id,dir,info.width,info.height,1,"",0,info.rotation,"RAW",
-                        0f,info.equivalent,info.aperture,CaptureSettings(superRes=linear && !info.night,night=linear && info.night,look=look),
-                        focalMm=info.focal,sourceUri=photo.uri.toString(),shotTime=info.time.takeIf{it>0}?:id,
-                        originalFrames=info.frames,originalRegistered=info.registered)
-                    FrameSidecar.write(File(dir,"f0.json"),FrameMeta(info.ns,info.iso))
+                    val job=create(app,photo,look,dir)
+                    adjustments.write(dir)
+                    if(photo==photos.first() && base.isFile)base.copyTo(File(dir,"filter.jpg"))
                     runCatching {
                         val src=app.contentResolver.loadThumbnail(photo.uri,Size(240,240),null)
                         // MediaStore may return a sensor-oriented DNG thumbnail.
-                        val rotate=info.rotation%180!=0 && (src.width>src.height)==(info.width>info.height)
+                        val rotate=job.orientation%180!=0 && (src.width>src.height)==(job.width>job.height)
                         val bmp=if(rotate)Bitmap.createBitmap(src,0,0,src.width,src.height,
-                            android.graphics.Matrix().apply{setRotate(info.rotation.toFloat())},true) else src
+                            android.graphics.Matrix().apply{setRotate(job.orientation.toFloat())},true) else src
                         try {File(dir,"thumb.jpg").outputStream().use{bmp.compress(Bitmap.CompressFormat.JPEG,82,it)}}
                         finally {bmp.recycle();if(src!==bmp)src.recycle()}
                     }
@@ -60,7 +67,6 @@ internal object RawImport {
 
     fun prepare(context:Context,job:RawJob,update:(Float,String)->Unit){
         val uri=Uri.parse(checkNotNull(job.sourceUri))
-        require(!job.settings.look.moment)
         val dir=job.dir
         val input=File(dir,"input0.dng")
         if(!input.isFile){

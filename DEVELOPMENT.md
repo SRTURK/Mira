@@ -1,8 +1,4 @@
-# Mira 2.6 本地构建
-
-## 一瞬测试版
-
-新增徕卡一瞬 M9。处理完成后自动提交到云端并下载成片，详情见[云端接入文档](docs/moment-cloud.md)。
+# Mira 2.7 本地构建
 
 ## 使用
 
@@ -19,8 +15,6 @@
 ```powershell
 python tools/import_engine.py ../JCam-11.3-Night601750.apk
 python tools/import_camera_ui.py .inputs/MiuiCamera.apk
-# 将离线依赖包放在 .inputs/MomentBridge/dist/MomentBridge-Android.apk
-python tools/import_moment.py .inputs/MomentBridge
 git clone https://github.com/y-g-jiang/Jiangtherapee-To-Leica.git .inputs/jtl
 git -C .inputs/jtl checkout 1f1541dd6b8abda0b05c9e96d9f05bc06cb866f7
 # 将 JTL 1.3.4 Windows 便携包放在 .inputs/pc134.zip
@@ -28,11 +22,11 @@ tar -xf .inputs/pc134.zip -C .inputs/jtl --strip-components=2 JTL-1.3.4/_interna
 pwsh -File tools/prepare_spectral.ps1 .inputs/jtl
 python tools/film.py
 pwsh -File tools/build_vivid.ps1 -CvStatic .inputs/cvstatic
-.\gradlew.bat -Pshareable=true testDebugUnitTest assembleRelease lintRelease
+.\gradlew.bat testDebugUnitTest assembleRelease lintRelease
 python tools/verify_engine.py ../JCam-11.3-Night601750.apk
 ```
 
-使用 `-Pshareable=true` 构建会排除私有云端配置，校验脚本会检查这一点。多帧移植与回归方法见[夜景与超分](docs/night-11.3.md)。
+多帧移植与回归方法见[夜景与超分](docs/night-11.3.md)。
 
 相机资源导入脚本适配此次测试机的 MiuiCamera.apk，其他版本的资源名可能不同。构建只提取 Oxanium 字体与卡片图片。原始相机 APK、模型和测试样片不提交到仓库。
 

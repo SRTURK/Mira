@@ -34,73 +34,6 @@ class SettingsActivity:Activity(){
     private lateinit var block:LinearLayout
     private val queue by lazy{caption("",14f,MUTED)}
     private val cache by lazy{caption("…",14f,MUTED)}
-    private val keyState by lazy{caption("",14f,MUTED)}
-    private var editingKey=false
-    private fun updateKey(){
-        keyState.text=when {
-            editingKey -> "处理中"
-            MomentCloud.available -> "已导入  ›"
-            else -> "导入  ›"
-        }
-    }
-    private fun chooseKey(){
-        val intent=android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("*/*")
-        try{startActivityForResult(intent,260)}
-        catch(_:android.content.ActivityNotFoundException){
-            Toast.makeText(this,"未找到文件选择器",Toast.LENGTH_SHORT).show()
-        }
-    }
-    private fun manageKey(){
-        if(editingKey)return
-        if(!MomentCloud.available){chooseKey();return}
-        val sheet=ActionSheet(this,"云端密钥")
-        sheet.action("重新导入",true){chooseKey()}
-        sheet.action("移除密钥"){
-            confirmSheet("移除密钥？","将隐藏一瞬 M9 和小米账号入口","移除"){
-                changeKey(null)
-            }
-        }
-        sheet.show()
-    }
-    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
-        super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode!=260 || resultCode!=RESULT_OK || MomentKey.embedded)return
-        val uri=data?.data ?: return
-        if(uri.scheme=="content")changeKey(uri)
-    }
-    private fun changeKey(uri:android.net.Uri?){
-        if(editingKey || MomentKey.embedded)return
-        if(JobStore.list().any{it.settings.look.moment && it.waitReason==null}){
-            Toast.makeText(this,"请先完成或停止一瞬任务",Toast.LENGTH_SHORT).show()
-            return
-        }
-        editingKey=true
-        updateKey()
-        val app=applicationContext
-        io.execute{
-            val message=try{
-                if(uri==null){
-                    MomentKey.remove(app)
-                    "已移除密钥"
-                }else{
-                    val value=app.contentResolver.openInputStream(uri)?.use{MomentKey.parse(it)}
-                        ?: throw java.io.IOException()
-                    MomentKey.install(app,value)
-                    "已导入密钥"
-                }
-            }catch(_:IllegalArgumentException){"请选择单行 UTF-8 密钥文件"}
-             catch(_:java.nio.charset.CharacterCodingException){"请选择 UTF-8 文本文件"}
-             catch(_:Exception){if(uri==null)"移除失败" else "导入失败，请检查文件"}
-            runOnUiThread{
-                if(!isDestroyed){
-                    editingKey=false
-                    updateKey()
-                    Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
     private val io=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val changes:(List<RawJob>)->Unit={jobs->runOnUiThread{
         if(!isDestroyed){
@@ -205,16 +138,11 @@ class SettingsActivity:Activity(){
         toggle("多帧防抖提示","shake",true)
         toggle("快门振动","haptic",true)
         toggle("文件名显示滤镜","suffix",true)
-        if(!MomentKey.embedded){
-            section("云端")
-            row("云端密钥",keyState).setOnClickListener{manageKey()}
-            updateKey()
-        }
         section("后台处理")
         toggle("预热多帧引擎","prewarm",true)
         row("处理队列",queue).setOnClickListener{queueMenu()}
         row("处理缓存",cache).setOnClickListener{manageCache()}
-        list.addView(caption("MIRA    2.6",12f,0xff777777.toInt(),true).apply{
+        list.addView(caption("MIRA    2.7",12f,0xff777777.toInt(),true).apply{
             gravity=Gravity.CENTER
         },-1,list.dp(68))
         insetRoot(root)
