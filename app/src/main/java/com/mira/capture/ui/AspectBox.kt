@@ -2,12 +2,14 @@ package com.mira.capture.ui
 
 import android.content.Context
 import android.widget.FrameLayout
+import com.mira.capture.PreviewSize
 
 /** The preview, focus overlay and lens controls share the visible capture rectangle. */
 class AspectBox(context: Context) : FrameLayout(context) {
 
-    var aspect: Float = 4f / 3f
+    internal var frame: PreviewSize? = null
         set(value) {
+            if(field==value)return
             field = value
             requestLayout()
         }
@@ -15,12 +17,9 @@ class AspectBox(context: Context) : FrameLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val hAvail = MeasureSpec.getSize(heightMeasureSpec)
-        var childW = w
-        var childH = (childW * aspect).toInt()
-        if (childH > hAvail) {
-            childH = hAvail
-            childW = (childH / aspect).toInt()
-        }
+        val fitted=frame?.fit(w,hAvail)
+        val childW=fitted?.width?:w
+        val childH=fitted?.height?:hAvail
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             if(child is LensBar){

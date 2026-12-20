@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
@@ -71,8 +73,9 @@ class MainActivity : Activity(), MergeListener {
     }
     private var histogramAt=0L
     private var peakAt=0L
-    private val peakBitmap by lazy { android.graphics.Bitmap.createBitmap(432,576,android.graphics.Bitmap.Config.ARGB_8888) }
-    private val meterBitmap=android.graphics.Bitmap.createBitmap(72,96,android.graphics.Bitmap.Config.ARGB_8888)
+    private var geometry:PreviewGeometry?=null
+    private var peakBitmap:Bitmap?=null
+    private var meterBitmap:Bitmap?=null
     private var rotating: android.animation.ValueAnimator? = null
     private var lenses = emptyList<Lens>()
     private var lensIndex = 0
@@ -125,7 +128,7 @@ class MainActivity : Activity(), MergeListener {
         top=CameraTop(this)
         preview=TextureView(this)
         overlay=OverlayView(this)
-        frozen=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_XY;visibility=View.GONE}
+        frozen=ImageView(this).apply{scaleType=ImageView.ScaleType.CENTER_CROP;visibility=View.GONE}
         bar=LensBar(this)
         box=AspectBox(this).apply{
             addView(preview)
@@ -200,9 +203,10 @@ class MainActivity : Activity(), MergeListener {
         }
         bar.onSelect = { index ->
             if (index != lensIndex && controller?.isBusy() != true) {
-                if(preview.isAvailable){
+                if(preview.isAvailable && preview.width>0 && preview.height>0){
                     frozen.animate().cancel()
-                    frozen.setImageBitmap(preview.getBitmap(24,32))
+                    val sample=PreviewSize(preview.width,preview.height).fit(32,32)
+                    frozen.setImageBitmap(preview.getBitmap(sample.width,sample.height))
                     frozen.alpha=1f
                     frozen.visibility=View.VISIBLE
                 }
@@ -213,8 +217,14 @@ class MainActivity : Activity(), MergeListener {
             }
         }
         preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) = openIfReady()
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                // Finish the first TextureView layout before choosing camera buffers.
+                preview.post { if(preview.surfaceTexture===st)openIfReady() }
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                geometry?.let{st.setDefaultBufferSize(it.stream.width,it.stream.height)}
+                updateTransform()
+            }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 closeCamera()
                 return true
@@ -223,14 +233,17 @@ class MainActivity : Activity(), MergeListener {
                 val now=android.os.SystemClock.uptimeMillis()
                 if(peaking && settings.focusDiopters!=null && now-peakAt>=80 && picker==null && controller?.isBusy()==false){
                     peakAt=now
-                    preview.getBitmap(peakBitmap)?.let { overlay.showPeaks(it) }
+                    val bitmap=peakBitmap?:sampleBitmap(576)?.also{peakBitmap=it}?:return
+                    preview.getBitmap(bitmap)?.let { overlay.showPeaks(it) }
                 }
                 if(overlay.showHistogram && now-histogramAt>250 && controller?.isBusy()==false && picker==null){
                     histogramAt=now
-                    preview.getBitmap(meterBitmap)?.let { overlay.histogram(it) }
+                    val bitmap=meterBitmap?:sampleBitmap(96)?.also{meterBitmap=it}?:return
+                    preview.getBitmap(bitmap)?.let { overlay.histogram(it) }
                 }
             }
         }
+        preview.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_->updateTransform() }
         setContentView(root)
         if(Build.VERSION.SDK_INT>=30)root.post{root.windowInsetsController?.hide(WindowInsets.Type.statusBars())}
         root.requestApplyInsets()
@@ -266,6 +279,47 @@ class MainActivity : Activity(), MergeListener {
         }
     }
 
+    private fun sampleBitmap(limit:Int):Bitmap? {
+        val size=geometry?.frame?.fit(limit,limit)?:return null
+        return Bitmap.createBitmap(size.width,size.height,Bitmap.Config.ARGB_8888)
+    }
+
+    private fun updateTransform(){
+        val view=geometry?:return
+        val w=preview.width
+        val h=preview.height
+        if(w<=0 || h<=0)return
+        val (sx,sy)=view.textureScale(w,h)
+        preview.setTransform(Matrix().apply {
+            setScale(sx,sy,w*.5f,h*.5f)
+            postRotate(-view.displayDegrees.toFloat(),w*.5f,h*.5f)
+        })
+    }
+
+    private fun configurePreview(lens:Lens) {
+        val degrees=when(preview.display?.rotation){
+            Surface.ROTATION_90->90
+            Surface.ROTATION_180->180
+            Surface.ROTATION_270->270
+            else->0
+        }
+        val next=lens.previewGeometry(degrees)
+        if(geometry?.frame!=next.frame) {
+            overlay.clearPeaks()
+            peakBitmap=null
+            meterBitmap=null
+        }
+        geometry=next
+        box.frame=next.frame
+        updateTransform()
+    }
+
+    override fun onConfigurationChanged(config:android.content.res.Configuration){
+        super.onConfigurationChanged(config)
+        root.requestApplyInsets()
+        controller?.let{configurePreview(it.lens)}
+    }
+
     private fun openIfReady() {
         if (!resumed || releasing || controller != null || !hasCamera()) return
         val texture = preview.surfaceTexture ?: return
@@ -287,10 +341,8 @@ class MainActivity : Activity(), MergeListener {
         }
         val lens = lenses[lensIndex]
         val size = lens.previewSize
-        val rotated = lens.sensorOrientation % 180 != 0
-        box.aspect = if (rotated) size.width.toFloat() / size.height else size.height.toFloat() / size.width
+        configurePreview(lens)
         texture.setDefaultBufferSize(size.width, size.height)
-        val target = Surface(texture)
         panel.setup(lens, settings)
         overlay.onEv={ value ->
             if(settings.iso==null && settings.exposureNs==null && controller?.isBusy()==false){
@@ -305,7 +357,10 @@ class MainActivity : Activity(), MergeListener {
             panel.collapse()
             top.collapse()
             val canFocus=controller?.isBusy()==false
-            if(canFocus)controller?.tapFocus(x,y,hold)
+            if(canFocus){
+                val (u,v)=checkNotNull(geometry).sensorPoint(x,y,overlay.width,overlay.height)
+                controller?.tapFocus(u,v,hold)
+            }
             canFocus
         }
 
@@ -320,7 +375,7 @@ class MainActivity : Activity(), MergeListener {
                 frozen.animate().alpha(0f).setStartDelay(120).setDuration(280).withEndAction{
                     frozen.visibility=View.GONE;frozen.setImageDrawable(null)
                 }.start()
-                android.util.Log.i("MiraCamera", "Ready ${lens.id} ${lens.name} preview $size")
+                android.util.Log.i("MiraCamera", "Ready ${lens.id} ${lens.name} preview $size active=${lens.activeArray.width()}x${lens.activeArray.height()} view=${preview.width}x${preview.height}")
             }
             override fun onClosed() = current { panel.setReady(false) }
             override fun onError(message: String) = current {
@@ -344,7 +399,7 @@ class MainActivity : Activity(), MergeListener {
         })
         controller = camera
         camera.updateSettings(settings)
-        camera.start(target)
+        camera.start(texture)
     }
 
     private fun finishBurst(success:Boolean=false){

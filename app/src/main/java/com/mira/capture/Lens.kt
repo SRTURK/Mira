@@ -37,6 +37,11 @@ class Lens(
     val sensorOrientation: Int,
     val aperture: Float
 ) {
+    internal fun previewGeometry(displayDegrees:Int)=PreviewGeometry(
+        PreviewSize(activeArray.width(),activeArray.height()),
+        PreviewSize(previewSize.width,previewSize.height),sensorOrientation,displayDegrees
+    )
+
     val name: String get() = when {
         focal35 > 0 -> "$focal35 mm"
         focal > 0f -> "%.1f mm".format(java.util.Locale.US, focal)
@@ -86,7 +91,8 @@ class Lens(
             val pixelArray = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
                 ?: return null
             val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-                ?: Rect(0, 0, pixelArray.width, pixelArray.height)
+                ?.takeUnless { it.isEmpty }
+                ?: Rect(0, 0, raw.width, raw.height)
             val sensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
                 ?: SizeF(0f, 0f)
             val focals = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
@@ -116,14 +122,8 @@ class Lens(
 
             val sizes = map.getOutputSizes(android.graphics.SurfaceTexture::class.java)
                 ?.toList()?.takeIf { it.isNotEmpty() } ?: return null
-            val target = raw.width.toDouble() / raw.height
-            // Prefer a preview-sized stream over a 12 MP stream for near-4:3 sensors.
-            val preview = sizes.filter {
-                it.width <= 1920 && kotlin.math.abs(it.width.toDouble() / it.height - target) < 0.02
-            }.ifEmpty { sizes }.minWith(
-                compareBy<Size> { kotlin.math.abs(it.width.toDouble() / it.height - target) }
-                    .thenBy { if (it.width <= 1920) -it.width else it.width }
-            )
+            val target=PreviewSize(active.width(),active.height())
+            val preview=target.chooseStream(sizes.map{PreviewSize(it.width,it.height)})
 
             return Lens(
                 id = id,
@@ -136,7 +136,7 @@ class Lens(
                 activeArray = active,
                 sensorSize = sensor,
                 rawSize = raw,
-                previewSize = preview,
+                previewSize = Size(preview.width,preview.height),
                 isoRange = iso?.let { it.lower..it.upper },
                 exposureRange = exposure?.let { it.lower..it.upper },
                 evSteps = evStep,

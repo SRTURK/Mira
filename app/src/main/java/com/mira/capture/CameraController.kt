@@ -4,6 +4,7 @@ import com.prismraw.camera.SrEngine
 
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.CameraCaptureSession
@@ -60,6 +61,7 @@ class CameraController(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var previewSurface: Surface? = null
+    private lateinit var previewTexture: SurfaceTexture
 
     @Volatile private var settings = CaptureSettings()
     @Volatile private var lastResult: CaptureResult? = null
@@ -73,8 +75,9 @@ class CameraController(
 
     private val readerListener = ImageReader.OnImageAvailableListener { r -> onImage(r) }
 
-    fun start(preview: Surface) {
-        previewSurface = preview
+    fun start(texture: SurfaceTexture) {
+        previewTexture = texture
+        previewSurface = Surface(texture)
         handler.post { if (!closing) openDevice() }
     }
 
@@ -164,6 +167,9 @@ class CameraController(
         r.setOnImageAvailableListener(readerListener, handler)
         reader = r
         try {
+            // A TextureView layout can reset the default to its on-screen size
+            // while the camera is opening. Pin the stream again at session creation.
+            previewTexture.setDefaultBufferSize(lens.previewSize.width,lens.previewSize.height)
             val outputs = listOf(preview, r.surface).map { surface ->
                 OutputConfiguration(surface).apply {
                     if (lens.id != lens.openId) setPhysicalCameraId(lens.id)
@@ -348,15 +354,8 @@ class CameraController(
             val half = 0.12f
             val aw = size.width()
             val ah = size.height()
-            val x = if (lens.isFront) 1f - nx else nx
-            val (u, v) = when (lens.sensorOrientation) {
-                90 -> ny to 1f - x
-                180 -> 1f - x to 1f - ny
-                270 -> 1f - ny to x
-                else -> x to ny
-            }
-            val cx = size.left + (u * aw).toInt()
-            val cy = size.top + (v * ah).toInt()
+            val cx = size.left + (nx * aw).toInt()
+            val cy = size.top + (ny * ah).toInt()
             val hw = (aw * half).toInt() / 2
             val hh = (ah * half).toInt() / 2
             val rect = android.graphics.Rect(

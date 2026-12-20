@@ -73,11 +73,14 @@ class OverlayView @JvmOverloads constructor(
 
     var angle=0f
         set(value){field=value;invalidate()}
-    private val samples=IntArray(72*96)
+    private var samples=IntArray(0)
     private val bins=IntArray(32)
     private val graph=Paint(Paint.ANTI_ALIAS_FLAG)
     fun histogram(bitmap:android.graphics.Bitmap){
-        bitmap.getPixels(samples,0,72,0,0,72,96)
+        val w=bitmap.width
+        val h=bitmap.height
+        if(samples.size!=w*h)samples=IntArray(w*h)
+        bitmap.getPixels(samples,0,w,0,0,w,h)
         bins.fill(0)
         var dark=0
         var light=0
@@ -93,8 +96,8 @@ class OverlayView @JvmOverloads constructor(
     }
 
     private var peaks: android.graphics.Bitmap? = null
-    private val edges by lazy { IntArray(432*576) }
-    private val luminance by lazy { IntArray(432*576) }
+    private var edges=IntArray(0)
+    private var luminance=IntArray(0)
     private val peakPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
 
@@ -106,6 +109,10 @@ class OverlayView @JvmOverloads constructor(
     fun showPeaks(frame: android.graphics.Bitmap) {
         val w = frame.width
         val h = frame.height
+        if(edges.size!=w*h){
+            edges=IntArray(w*h)
+            luminance=IntArray(w*h)
+        }
         val pixels = edges
         val y = luminance
         frame.getPixels(pixels,0,w,0,0,w,h)
