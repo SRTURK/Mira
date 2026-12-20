@@ -4,12 +4,20 @@ internal object BurstPolicy {
     const val MIN = 20
     const val MAX = 40
     val range = MIN..MAX
+    const val NIGHT_FRAMES=20
+
+    // JCam 11.3 NightNet.order: swap frame 10 with frame 1, keeping all others.
+    fun nightOrder(count:Int):IntArray{
+        require(count==NIGHT_FRAMES)
+        return IntArray(count){when(it){0->9;9->0;else->it}}
+    }
 
     // A shorter per-frame exposure reduces hand shake. The telephoto needs a tighter limit.
     fun limitNs(focal35: Int): Long =
         1_000_000_000L / (2L * focal35).coerceIn(60L, 500L)
 
     fun frames(settings: CaptureSettings, meterNs: Long, meterIso: Int, focal35: Int): Int {
+        if(settings.night)return NIGHT_FRAMES
         if(!settings.superRes)return 1
         val ns = settings.exposureNs ?: settings.iso?.let { (meterNs.toDouble()*meterIso/it).toLong() } ?: meterNs
         val iso = settings.iso ?: settings.exposureNs?.let { (meterNs.toDouble()*meterIso/it).toInt() } ?: meterIso

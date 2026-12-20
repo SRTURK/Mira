@@ -24,9 +24,26 @@ data class RawJob(
     val focalMm: Float = 0f,
     val renderScale: Float = 1f,
     val indices: IntArray = IntArray(frames) { it },
-    val sharpness: FloatArray = FloatArray(indices.size) { 1f }
+    val sharpness: FloatArray = FloatArray(indices.size) { 1f },
+    val sourceUri:String?=null,
+    val shotTime:Long=id,
+    val originalFrames:Int=0,
+    val originalRegistered:Int=0
 ) {
+    @Volatile var waitReason:String?=null
+    @Volatile var stopRequested=false
+        internal set
+    internal fun checkRunning(){
+        if(stopRequested)throw java.util.concurrent.CancellationException()
+    }
+    var autoSubmit=false
     fun toJson(): JSONObject = JSONObject().apply {
+        put("sourceUri",sourceUri)
+        put("shotTime",shotTime)
+        put("originalFrames",originalFrames)
+        put("originalRegistered",originalRegistered)
+        put("wait",if(stopRequested)"已停止" else waitReason)
+        put("autoSubmit",autoSubmit)
         put("id", id)
         put("dir", dir.name)
         put("width", width)
@@ -45,6 +62,7 @@ data class RawJob(
         put("aperture", aperture.toDouble())
         put("output", settings.output.name)
         put("superRes", settings.superRes)
+        put("night",settings.night)
         put("look", settings.look.name)
         put("iso", settings.iso ?: -1)
         put("exposure", settings.exposureNs ?: -1L)
@@ -57,6 +75,10 @@ data class RawJob(
             val dir = File(root, o.getString("dir"))
             return RawJob(
                 id = o.getLong("id"),
+                sourceUri=o.optString("sourceUri").takeIf { it.startsWith("content://media/") },
+                shotTime=o.optLong("shotTime",o.getLong("id")),
+                originalFrames=o.optInt("originalFrames"),
+                originalRegistered=o.optInt("originalRegistered"),
                 dir = dir,
                 width = o.getInt("width"),
                 height = o.getInt("height"),
@@ -75,7 +97,8 @@ data class RawJob(
                 focalMm = o.optDouble("focalMm", 0.0).toFloat(),
                 aperture = o.optDouble("aperture", 0.0).toFloat(),
                 settings = CaptureSettings(
-                    superRes = o.optBoolean("superRes", true),
+                    superRes = o.optBoolean("superRes", true) && !o.optBoolean("night"),
+                    night = o.optBoolean("night"),
                     look = Look.restore(o.optString("look")),
                     output = OutputFormat.restore(o.optString("output")),
                     ev = o.optDouble("ev", 0.0).toFloat(),
@@ -105,27 +128,83 @@ object FrameSidecar {
  */
 object JobStore {
     private lateinit var root: File
+    private val cleanup = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val pending = ArrayList<RawJob>()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<(List<RawJob>) -> Unit>()
+
+    private lateinit var prefs: android.content.SharedPreferences
+    @Volatile var paused=false
+        private set
+    @Volatile var active:RawJob?=null
+        private set
+    private var publishing=false
 
     val burstsRoot: File get() = File(root, "bursts")
     private val indexPath: File get() = File(root, "queue.json")
 
     fun init(context: Context) {
+        prefs=context.getSharedPreferences("processing",Context.MODE_PRIVATE)
+        paused=prefs.getBoolean("paused",false)
         root = File(context.filesDir, "jobs")
         root.mkdirs()
         burstsRoot.mkdirs()
         pending.clear()
-        if (indexPath.isFile) {
+        if (indexPath.isFile || File(root, "queue.json.bak").isFile) {
             try {
                 val arr = JSONArray(android.util.AtomicFile(indexPath).readFully().toString(Charsets.UTF_8))
                 for (i in 0 until arr.length()) {
-                    val job = RawJob.fromJson(burstsRoot, arr.getJSONObject(i))
-                    if (job.dir.isDirectory) pending.add(job)
+                    val item = arr.getJSONObject(i)
+                    val lookName = item.optString("look")
+                    if (lookName.isNotEmpty() && Look.entries.none { it.name == lookName }) continue
+                    if(!item.optString("dir").matches(Regex("[a-f0-9]{8}")) || item.optInt("frames") !in 1..BurstPolicy.MAX) continue
+                    val job = RawJob.fromJson(burstsRoot, item)
+                    job.autoSubmit=arr.getJSONObject(i).optBoolean("autoSubmit",false)
+                    job.waitReason=item.optString("wait").takeIf{it.isNotBlank()}
+                    if(job.settings.look.moment && job.waitReason=="已封装" &&
+                        File(job.dir,"moment.zip").isFile && !File(job.dir,"bridge").isDirectory)job.waitReason=null
+                    if(job.settings.look.moment && job.waitReason=="已封装" &&
+                        runCatching { MomentCloud.provider?.autoSubmitAllowed(job.settings.look.badge) == true }.getOrDefault(false)) {
+                        job.waitReason=null
+                    }
+                    if(job.settings.look.moment && !MomentCloud.available && job.waitReason==null)job.waitReason="等待导入密钥"
+                    if (job.dir.isDirectory && !File(job.dir,"finished").exists()) pending.add(job)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("MiraQueue","Recovering job index",e)
             }
         }
+        val known=pending.mapTo(HashSet()) { it.dir.name }
+        burstsRoot.listFiles()?.forEach { dir ->
+            val manifest=File(dir,"job.json").takeIf{it.isFile}?:File(dir,"job.tmp")
+            if(dir.name in known || !dir.name.matches(Regex("[a-f0-9]{8}"))) return@forEach
+            if(File(dir,"finished").exists()){
+                cleanup.execute { dir.deleteRecursively() }
+                return@forEach
+            }
+            if(!manifest.isFile) {
+                // An interrupted capture has no trustworthy lens or selection metadata.
+                // Only reap an empty reservation, never an unindexed original.
+                if(dir.isDirectory && dir.list()?.isEmpty()==true)dir.delete()
+                return@forEach
+            }
+            runCatching {
+                val item=JSONObject(manifest.readText())
+                if(item.getString("dir")!=dir.name || Look.entries.none{it.name==item.optString("look")}) return@forEach
+                if(item.getInt("frames") !in 1..BurstPolicy.MAX) return@forEach
+                val job=RawJob.fromJson(burstsRoot,item)
+                val packaged=job.settings.look.moment && (File(dir,"bridge").isDirectory ||
+                    File(dir,"moment.zip").isFile || File(dir,"moment.jpg").isFile)
+                if(!packaged && job.sourceUri==null && !(0 until job.frames).all { File(dir,"input$it.dng").length()>0 }) return@forEach
+                job.waitReason="已恢复底片"
+                pending.add(job)
+            }
+        }
+        // Partial private copies can be recreated. A complete archive or rendered
+        // output must survive a process restart even if the index was interrupted.
+        for(job in pending){
+            for(name in listOf("source.part","raster.part","receive.part","rendered.json.new"))File(job.dir,name).delete()
+        }
+        pending.sortBy { it.id }
         persist()
     }
 
@@ -136,11 +215,16 @@ object JobStore {
     }
 
     fun writeJobMeta(job: RawJob) {
-        File(job.dir, "job.json").writeText(job.toJson().toString())
+        val tmp=File(job.dir,"job.tmp")
+        tmp.writeText(job.toJson().toString())
+        check(tmp.renameTo(File(job.dir,"job.json")))
     }
 
     @Synchronized
     fun enqueue(job: RawJob) {
+        if(job.settings.look.moment)job.autoSubmit=runCatching {
+            MomentCloud.provider?.autoSubmitAllowed(job.settings.look.badge)==true
+        }.getOrDefault(false)
         pending.removeAll { it.dir.name == job.dir.name }
         pending.add(job)
         persist()
@@ -148,15 +232,96 @@ object JobStore {
     }
 
     @Synchronized
-    fun peek(): RawJob? = pending.firstOrNull()
+    fun peek(): RawJob? = if(paused)null else pending.firstOrNull { it.waitReason==null }
 
     @Synchronized
-    fun remove(job: RawJob) {
+    fun setPaused(context:Context, value:Boolean){
+        paused=value
+        prefs.edit().putBoolean("paused",value).apply()
+        notifyListeners()
+        if(!value && peek()!=null)ProcessingService.start(context)
+    }
+
+    @Synchronized
+    fun claim():RawJob? {
+        if(active!=null)return null
+        return peek()?.also{active=it;publishing=false}
+    }
+
+    @Synchronized
+    fun beginPublish(job:RawJob) {
+        check(active===job)
+        job.checkRunning()
+        publishing=true
+    }
+
+    // Only the worker may release a directory while a native stage is using it.
+    @Synchronized
+    fun stop(job:RawJob):Boolean {
+        if(job !in pending || job.waitReason!=null || (active===job && publishing))return false
+        if(active===job){
+            job.stopRequested=true
+            persist()
+            notifyListeners()
+        }else if(job.sourceUri!=null)remove(job) else hold(job,"已停止")
+        return true
+    }
+
+    @Synchronized
+    fun finish(job:RawJob,reason:String?,defer:Boolean){
+        check(job===active)
+        active=null
+        publishing=false
+        val stopped=job.stopRequested
+        job.stopRequested=false
+        when{
+            stopped && job.sourceUri==null -> hold(job,"已停止")
+            stopped -> remove(job)
+            defer -> notifyListeners()
+            reason!=null -> hold(job,reason)
+            else -> remove(job)
+        }
+    }
+
+    @Synchronized
+    fun clearCache(context:Context):Boolean{
+        if(active!=null || pending.isNotEmpty())return false
+        ProcessingCache.clear(context)
+        return true
+    }
+
+    @Synchronized
+    private fun hold(job:RawJob, reason:String) {
+        job.waitReason=reason
+        persist()
+        notifyListeners()
+    }
+
+    @Synchronized
+    fun resume(job:RawJob):Boolean {
+        if(job !in pending || job.waitReason==null)return false
+        job.waitReason=null
+        persist()
+        notifyListeners()
+        return true
+    }
+
+    @Synchronized
+    fun discard(job:RawJob){
+        if(job.waitReason!=null && job in pending)remove(job)
+    }
+
+    @Synchronized
+    private fun remove(job: RawJob) {
+        runCatching { File(job.dir,"finished").createNewFile() }
         pending.removeAll { it.dir.name == job.dir.name }
         persist()
         notifyListeners()
-        job.dir.deleteRecursively()
+        cleanup.execute { job.dir.deleteRecursively() }
     }
+
+    @Synchronized
+    fun runnableCount() = pending.count { it.waitReason == null }
 
     @Synchronized
     fun list(): List<RawJob> = ArrayList(pending)
@@ -188,7 +353,8 @@ object JobStore {
                 index.failWrite(stream)
                 throw e
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.e("MiraQueue","Cannot persist queue",e)
         }
     }
 }

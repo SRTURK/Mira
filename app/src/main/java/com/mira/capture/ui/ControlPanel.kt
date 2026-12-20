@@ -19,6 +19,8 @@ class ControlPanel(context:Context):FrameLayout(context) {
     private val medium=font(true)
     private val regular=font()
     private val ink=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=medium;strokeCap=Paint.Cap.ROUND}
+    private var lastTapAt=0L
+    private var lastTapIndex=-1
     private var active=-1
     private var reveal=0f
     private var slide:android.animation.ValueAnimator?=null
@@ -33,7 +35,7 @@ class ControlPanel(context:Context):FrameLayout(context) {
     private var ready=false
     private var busy=false
     private var fraction=0f
-    private val buttons=CaptureButtons(medium)
+    private val buttons=CaptureButtons(medium,context)
     private var shutterDown=false
     private var filterDown=false
     private var release:android.animation.ValueAnimator?=null
@@ -81,7 +83,7 @@ class ControlPanel(context:Context):FrameLayout(context) {
     }
     fun options(value:CaptureSettings){settings=value;invalidate()}
     fun setReady(ok:Boolean){ready=ok;invalidate()}
-    fun plannedFrames()=if(settings.superRes)BurstPolicy.frames(settings,meterExposure,meterIso,lens.focal35) else 1
+    fun plannedFrames()=if(settings.multiFrame)BurstPolicy.frames(settings,meterExposure,meterIso,lens.focal35) else 1
     fun setBurst(done:Int,total:Int){
         busy=total>0;album.isEnabled=!busy
         fraction=if(busy)done.toFloat()/total else 0f
@@ -116,7 +118,7 @@ class ControlPanel(context:Context):FrameLayout(context) {
     }
     private fun publish(next:CaptureSettings){settings=next;onChange?.invoke(next);invalidate()}
     fun reset(){
-        publish(CaptureSettings(superRes=settings.superRes,output=settings.output,look=settings.look))
+        publish(CaptureSettings(superRes=settings.superRes,night=settings.night,output=settings.output,look=settings.look))
         collapse()
     }
     private fun adjust(i:Int){
@@ -131,7 +133,11 @@ class ControlPanel(context:Context):FrameLayout(context) {
     }
     private fun toggle(){
         if(auto(active)){adjust(index().coerceIn(0,limit()));return}
-        publish(when(active){
+        resetParameter(active)
+    }
+    private fun resetParameter(parameter:Int){
+        publish(when(parameter){
+            0->settings.copy(ev=0f)
             1->settings.copy(exposureNs=null)
             2->settings.copy(iso=null)
             3->settings.copy(kelvin=null)
@@ -160,7 +166,7 @@ class ControlPanel(context:Context):FrameLayout(context) {
         c.scale(u,v)
         val p=ink
         p.typeface=regular
-        p.color=if(settings.manualExposure||settings.ev!=0f||settings.kelvin!=null||settings.focusDiopters!=null)WHITE else 0xff555555.toInt()
+        p.color=if(settings.iso!=null||settings.exposureNs!=null||settings.ev!=0f||settings.kelvin!=null||settings.focusDiopters!=null)WHITE else 0xff555555.toInt()
         p.style=Paint.Style.STROKE;p.strokeWidth=4f
         c.drawArc(91f,63f,148f,120f,160f,315f,false,p)
         c.drawLine(75f,90f,92f,102f,p);c.drawLine(92f,102f,107f,86f,p)
@@ -263,7 +269,19 @@ class ControlPanel(context:Context):FrameLayout(context) {
                 releaseButton()
                 if(!dragged&&abs(x-down)<55f)when{
                     y<=161&&x<205->onReset?.invoke()
-                    y<=161->show(centers.indices.minBy{abs(x-centers[it])})
+                    y<=161->{
+                        val i=centers.indices.minBy{abs(x-centers[it])}
+                        if(i==lastTapIndex && e.eventTime-lastTapAt<=ViewConfiguration.getDoubleTapTimeout()){
+                            resetParameter(i)
+                            collapse()
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            lastTapIndex=-1
+                        }else{
+                            lastTapAt=e.eventTime
+                            lastTapIndex=i
+                            show(i)
+                        }
+                    }
                     y<361&&active>0&&x<220->toggle()
                     y<361&&active>=0->adjust((index()+((x-(if(active==0)600f else 716f))/step).roundToInt()).coerceIn(0,limit()))
                     shutterTap&&ready->onShutter?.invoke()

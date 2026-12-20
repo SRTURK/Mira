@@ -53,6 +53,9 @@ final class N7Htp {
     private boolean flushOnIdle;
     private static boolean attemptedCacheFlush;
 
+    // Serialize expensive graph builds when switching modes during startup.
+    static void warmNight(Runnable work) { inference.execute(work); }
+
     static void prewarm(Context context, Consumer<Fallback> onFallback) {
         N7Htp cached = active;
         if (cached != null) {
@@ -87,10 +90,9 @@ final class N7Htp {
             engine.prior.close();
             throw error;
         }
-        // SM8850 QNN 2.41 writes the large binaries on delegate teardown. Limit
+        // QNN 2.41 writes the large binaries on delegate teardown. Limit
         // this to one slow HTP initialization per process and keep warm sessions.
-        engine.flushOnIdle = !attemptedCacheFlush && Build.VERSION.SDK_INT >= 31
-                && "SM8850".equalsIgnoreCase(Build.SOC_MODEL)
+        engine.flushOnIdle = !attemptedCacheFlush
                 && engine.prior.backend == Backend.HTP && engine.frame.backend == Backend.HTP
                 && SystemClock.elapsedRealtime() - opening >= 3000;
         active = engine;
@@ -294,11 +296,16 @@ final class N7Htp {
     }
 
     // Contexts are deterministic results of two independent builds on this exact firmware.
-    // Never replace an existing user cache. Publish the six files together into a new directory.
+    // Publish the three files for each model together, without replacing user caches.
     private static final String[][] NEZHA_FILES = {
             {"n7-frame-f258c11f33a3cb173552063ebd438ad9ca4e8cd7de28909d452b258acc4f40d02.41.0_14126880287209887405.bin","890e81395dfeb569578c1b88fdd647473b81cc95e6e422d4b297e483b940a908"},
             {"n7-frame-f258c11f33a3cb173552063ebd438ad9ca4e8cd7de28909d452b258acc4f40d02.41.0_16053014849092769907.bin","7a6792dcf05c598165356cefadfcdaa24d4af110b0ee57b86a049c1c26096243"},
             {"qnn_binary_5345112681886111966.bin","f0798adfdddcd9f2f9daa30100706792b35044661efbad83d3722b509a3a3a70"}
+    };
+    private static final String[][] NEZHA_PRIOR = {
+            {"n7-prior-607f97f9b30840fbd365e7b4938e9211c51af71aa294383ba22f94406a61d4bf2.41.0_17855443552991163625.bin","890e81395dfeb569578c1b88fdd647473b81cc95e6e422d4b297e483b940a908"},
+            {"n7-prior-607f97f9b30840fbd365e7b4938e9211c51af71aa294383ba22f94406a61d4bf2.41.0_9156580498516803647.bin","9cb22b47eb7a3eda75d75c95fc37126648cbacb5bbd542260c95948aa7bb4eb3"},
+            {"qnn_binary_6322043962497536108.bin","722c95b83477be718b00c89d9797459d3cce5a169c191b8efc47b2b3aa9006d4"}
     };
     private static boolean rejectSeed;
     private static final String NEZHA_ID = "Xiaomi/nezha/nezha:16/BP2A.250605.031.A3/OS3.0.312.0.WPACNXM:user/release-keys";
@@ -306,14 +313,18 @@ final class N7Htp {
     private static File bundled(Context context, String token) {
         if(rejectSeed || Build.VERSION.SDK_INT<31 || !"SM8850".equals(Build.SOC_MODEL)
                 || !"25128PNA1C".equals(Build.MODEL) || !NEZHA_ID.equals(Build.FINGERPRINT))return null;
-        if(!NEZHA_FILES[0][0].startsWith(token+"2.41.0_"))return null;
-        File root=context.getCodeCacheDir(), dst=new File(root,"n7v5-nezha-312-241-frame-f258c11f33a3");
+        boolean isPrior=NEZHA_PRIOR[0][0].startsWith(token+"2.41.0_");
+        if(!isPrior && !NEZHA_FILES[0][0].startsWith(token+"2.41.0_"))return null;
+        String[][] assets=isPrior?NEZHA_PRIOR:NEZHA_FILES;
+        String prefix=isPrior?"nezha112/prior/":"n7-nezha/";
+        File root=context.getCodeCacheDir();
+        File dst=new File(root,isPrior?"nezha112-prior-607f97f9b308":"n7v5-nezha-312-241-frame-f258c11f33a3");
         File tmp=null;
         try {
             if(!dst.isDirectory()){
                 tmp=java.nio.file.Files.createTempDirectory(root.toPath(),"n7-htp-").toFile();
-                for(String[] item:NEZHA_FILES){
-                    try(java.io.InputStream in=context.getAssets().open("n7-nezha/"+item[0])){
+                for(String[] item:assets){
+                    try(java.io.InputStream in=context.getAssets().open(prefix+item[0])){
                         java.nio.file.Files.copy(in,new File(tmp,item[0]).toPath());
                     }
                 }
@@ -321,7 +332,7 @@ final class N7Htp {
             File files=tmp==null?dst:tmp;
             MessageDigest hash=MessageDigest.getInstance("SHA-256");
             byte[] block=new byte[128*1024];
-            for(String[] item:NEZHA_FILES) {
+            for(String[] item:assets) {
                 try(FileInputStream in=new FileInputStream(new File(files,item[0]))){
                     int n;
                     while((n=in.read(block))>0)hash.update(block,0,n);
@@ -338,7 +349,7 @@ final class N7Htp {
             return null;
         } finally {
             if(tmp!=null) {
-                for(String[] item:NEZHA_FILES)new File(tmp,item[0]).delete();
+                for(String[] item:assets)new File(tmp,item[0]).delete();
                 tmp.delete();
             }
         }
@@ -371,7 +382,7 @@ final class N7Htp {
             }
             accelerator = null;
             MappedByteBuffer model;
-            try (AssetFileDescriptor asset = context.getAssets().openFd("n7v5/" + name + ".tflite");
+            try (AssetFileDescriptor asset = com.mira.capture.ModelStore.open(context,"n7v5/" + name + ".tflite");
                  FileInputStream file = new FileInputStream(asset.getFileDescriptor())) {
                 model = file.getChannel().map(FileChannel.MapMode.READ_ONLY, asset.getStartOffset(), asset.getLength());
             }
@@ -389,7 +400,8 @@ final class N7Htp {
             options.setHtpPerformanceMode(QnnDelegate.Options.HtpPerformanceMode.HTP_PERFORMANCE_BURST);
             options.setHtpUseConvHmx(QnnDelegate.Options.HtpUseConvHmx.HTP_CONV_HMX_ON);
             options.setLogLevel(QnnDelegate.Options.LogLevel.LOG_LEVEL_ERROR);
-            File cache = new File(context.getCodeCacheDir(), "n7v5-htp");
+            String key = "prior".equals(name) ? "n7v5-htp-607f97f9b308" : "n7v5-htp";
+            File cache = new File(context.getCodeCacheDir(), key+"-"+Build.FINGERPRINT.hashCode());
             File seed=null;
             if (cache.isDirectory() || cache.mkdirs()) {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");

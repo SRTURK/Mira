@@ -12,11 +12,49 @@ import android.provider.MediaStore
 import android.widget.ImageView
 import java.util.concurrent.Executors
 
-internal data class Photo(val uri: Uri, val name: String, val job: RawJob?=null, val taken: Long=0) {
+internal data class Photo(val uri: Uri, val name: String, val job: RawJob?=null, val taken: Long=0,
+    val companionRaw:Photo?=null,val original:Uri?=null) {
     val raw = name.endsWith(".dng", true)
+    val negative get()=if(raw)this else companionRaw
+    val stem get()=name.substringBeforeLast('.')
+    val look get()=Look.entries.firstOrNull { it!=Look.NONE && stem.endsWith(PhotoSink.suffix(it)) } ?: Look.NONE
+    companion object {
+        fun group(files:List<Photo>):List<Photo>{
+            val byName=files.filter{it.raw}.associateBy{it.stem}
+            val paired=files.filter{!it.raw}.mapTo(hashSetOf()){it.stem}
+            return files.mapNotNull{photo->
+                when{
+                    photo.raw && photo.stem in paired->null
+                    photo.raw->photo
+                    else->photo.copy(companionRaw=byName[photo.stem])
+                }
+            }
+        }
+    }
 }
 
 internal class PhotoLibrary(private val activity: Activity) {
+    private var rawStream:java.io.InputStream?=null
+    private var rawView:Pair<Uri,MiraRaw>?=null
+    private var decoder: Pair<Uri, BitmapRegionDecoder>? = null
+    private val thumbs = object:android.util.LruCache<String,Bitmap>(6*1024*1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount
+    }
+    private fun thumbnail(photo:Photo,limit:Int):Bitmap? {
+        val key="$limit:"+photo.uri+":"+photo.taken
+        thumbs.get(key)?.let{return it}
+        val bitmap=if(photo.job!=null) BitmapFactory.decodeFile(java.io.File(photo.job.dir,"thumb.jpg").path)
+            else decode(photo,limit)?.bitmap
+        if(bitmap!=null) thumbs.put(key,bitmap)
+        return bitmap
+    }
+    private fun releaseDecoder() {
+        decoder?.second?.recycle()
+        decoder=null
+        rawView=null
+        runCatching { rawStream?.close() }
+        rawStream=null
+    }
     private var bayer:Pair<Uri,Bitmap>?=null
     private val resolver = activity.contentResolver
     private val worker = Executors.newSingleThreadExecutor()
@@ -25,10 +63,12 @@ internal class PhotoLibrary(private val activity: Activity) {
 
     fun close() {
         ticket++
-        worker.shutdownNow()
+        worker.execute { releaseDecoder(); bayer=null; thumbs.evictAll() }
+        worker.shutdown()
     }
 
     private fun <T> request(load: () -> T, show: (T?) -> Unit) {
+        if(worker.isShutdown)return
         val id = ++ticket
         worker.execute {
             if (ticket != id) return@execute
@@ -55,16 +95,24 @@ internal class PhotoLibrary(private val activity: Activity) {
                 if (firstOnly) break
             }
         }
-        return list
+        if(firstOnly)return list
+        val originals=list.filter { it.raw }.associateBy { it.uri.toString() }
+        val links=ShotInfo.links(activity)
+        return Photo.group(list).map { item ->
+            val original=originals[links.getString(item.uri.lastPathSegment,null)]
+            if(original==null)item else item.copy(original=original.uri)
+        }
     }
 
     fun list(show: (List<Photo>?) -> Unit) = request({ query(false) }, show)
 
     fun delete(photo: Photo, done: (Boolean?) -> Unit) =
-        request({ resolver.delete(photo.uri, null, null) == 1 }, done)
+        request({
+            (resolver.delete(photo.uri,null,null)==1).also { if(it)ShotInfo.remove(activity,photo.uri) }
+        },done)
 
     fun cover(view: ImageView) {
-        request({ query(true).firstOrNull()?.let { decode(it, 240)?.bitmap } }) { bitmap ->
+        request({ query(true).firstOrNull()?.let { thumbnail(it,240) } }) { bitmap ->
             if (bitmap == null) {
                 view.scaleType = ImageView.ScaleType.CENTER
                 view.setImageResource(R.drawable.album)
@@ -77,8 +125,10 @@ internal class PhotoLibrary(private val activity: Activity) {
 
     data class Preview(val bitmap: Bitmap, val width: Int, val height: Int, val angle: Int)
 
-    fun neighbor(photo: Photo, show: (Bitmap?) -> Unit) = request({ photo.job?.let { BitmapFactory.decodeFile(java.io.File(it.dir,"thumb.jpg").path) } ?: decode(photo,1280)?.bitmap },show)
+    fun neighbor(photo: Photo, show: (Bitmap?) -> Unit) = request({ thumbnail(photo,1280) },show)
 
+    @Synchronized fun batchThumb(photo:Photo)=decode(photo,512)?.bitmap
+    fun details(photo:Photo,show:(ShotInfo?)->Unit)=request({ShotInfo.read(activity,photo)},show)
     fun preview(photo: Photo, show: (Preview?) -> Unit) = request({ decode(photo, 3072) }, show)
 
     @Suppress("DEPRECATION")
@@ -88,29 +138,32 @@ internal class PhotoLibrary(private val activity: Activity) {
             bayer?.takeIf{it.first==photo.uri}?.second?.let{
                 return@request Bitmap.createBitmap(it,area.left,area.top,area.width(),area.height())
             }
-            checkNotNull(resolver.openFileDescriptor(photo.uri, "r")).use { fd ->
-                if (photo.raw) {
-                    android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
-                        val raw = MiraRaw(input.channel)
-                        val colors = raw.region(area.left, area.top, area.right, area.bottom, sample) {
-                            current != ticket
-                        } ?: return@request null
-                        Bitmap.createBitmap(colors, (area.width()+sample-1)/sample,
-                            (area.height()+sample-1)/sample, Bitmap.Config.ARGB_8888)
-                    }
-                } else {
-                    val decoder = checkNotNull(BitmapRegionDecoder.newInstance(fd.fileDescriptor, false))
-                    try {
-                        decoder.decodeRegion(area, BitmapFactory.Options().apply { inSampleSize = sample })
-                    } finally {
-                        decoder.recycle()
+            if (!photo.raw) {
+                if (decoder?.first!=photo.uri) {
+                    releaseDecoder()
+                    resolver.openFileDescriptor(photo.uri,"r")!!.use { fd ->
+                        decoder=photo.uri to checkNotNull(BitmapRegionDecoder.newInstance(fd.fileDescriptor,false))
                     }
                 }
+                return@request decoder!!.second.decodeRegion(area,BitmapFactory.Options().apply { inSampleSize=sample })
             }
+            if(rawView?.first!=photo.uri){
+                releaseDecoder()
+                val fd=checkNotNull(resolver.openFileDescriptor(photo.uri,"r"))
+                val input=android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)
+                rawStream=input
+                rawView=photo.uri to MiraRaw(input.channel)
+            }
+            val colors=checkNotNull(rawView).second.region(area.left,area.top,area.right,area.bottom,sample){
+                current!=ticket
+            } ?: return@request null
+            Bitmap.createBitmap(colors,(area.width()+sample-1)/sample,
+                (area.height()+sample-1)/sample,Bitmap.Config.ARGB_8888)
         }, show)
     }
 
     private fun decode(photo: Photo, limit: Int): Preview? {
+        if(decoder?.first!=photo.uri && rawView?.first!=photo.uri)releaseDecoder()
         if(bayer?.first!=photo.uri)bayer=null
         var width: Int
         var height: Int
@@ -126,7 +179,9 @@ internal class PhotoLibrary(private val activity: Activity) {
                     if(limit>1280) bayer=photo.uri to full
                     val ratio=minOf(1f,limit.toFloat()/maxOf(full.width,full.height))
                     val small=Bitmap.createScaledBitmap(full,(full.width*ratio).toInt(),(full.height*ratio).toInt(),true)
-                    return Preview(small,full.width,full.height,0)
+                    val preview=Preview(small,full.width,full.height,0)
+                    if(limit<=1280 && small!==full && bayer?.second!==full)full.recycle()
+                    return preview
                 }
                 angle = raw.angle
                 start = raw.previewOffset
@@ -154,6 +209,7 @@ internal class PhotoLibrary(private val activity: Activity) {
         } ?: return null
         val rotated = if (angle == 0) bitmap else Bitmap.createBitmap(bitmap, 0, 0,
             bitmap.width, bitmap.height, Matrix().apply { setRotate(angle.toFloat()) }, true)
+        if(rotated!==bitmap)bitmap.recycle()
         return Preview(rotated, width, height, angle)
     }
 }

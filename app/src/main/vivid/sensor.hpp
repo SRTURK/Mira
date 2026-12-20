@@ -71,7 +71,7 @@ struct Metadata {
  unsigned black[4],white[4],maximum;
  float camera[4],daylight[4],matrix[12],xyz[12];
 };
-static Mat demosaic(const Mat& plane,const int* colors,float gain){
+static Mat demosaic(const Mat& plane,const int* colors,float gain,Rect crop){
  int phase=0;
  const int grbg[]={1,0,2,1};
  for(;phase<4;phase++){
@@ -84,11 +84,20 @@ static Mat demosaic(const Mat& plane,const int* colors,float gain){
  cv::copyMakeBorder(plane,canonical,dy,dy+plane.rows%2,dx,dx+plane.cols%2,cv::BORDER_REFLECT_101);
  constexpr int halo=36,side=384;
  cv::copyMakeBorder(canonical,padded,halo,halo,halo,halo,cv::BORDER_REFLECT_101);
- Mat image(canonical.size(),CV_32FC3);canonical.release();
+ // Keep network input tiles, borders and origins unchanged. Only retain
+ // the visible rectangle instead of making two copies of the full sensor.
+ const Size size=canonical.size();
+ canonical.release();
+#ifdef MIRA_COMPARE
+ const Rect keep(dx,dy,plane.cols,plane.rows);
+#else
+ const Rect keep(dx+crop.x,dy+crop.y,crop.width,crop.height);
+#endif
+ Mat image(keep.size(),CV_32FC3);
  Net net("bayer");
- for(int y=0;y<image.rows;y+=side){
-  for(int x=0;x<image.cols;x+=side){
-   int w=min(side,image.cols-x)+2*halo,h=min(side,image.rows-y)+2*halo,n=w*h;
+ for(int y=0;y<size.height;y+=side){
+  for(int x=0;x<size.width;x+=side){
+   int w=min(side,size.width-x)+2*halo,h=min(side,size.height-y)+2*halo,n=w*h;
    vector<float> block(3*n);
    for(int j=0;j<h;j++)for(int i=0;i<w;i++)
     block[grbg[(j%2)*2+i%2]*n+j*w+i]=padded.at<float>(y+j,x+i);
@@ -96,12 +105,16 @@ static Mat demosaic(const Mat& plane,const int* colors,float gain){
    const OrtValue* value=input.value;const char* key="mosaic";const char* name="camera_rgb";
    ok(api->Run(net.session,nullptr,&key,&value,1,&name,1,&out.value));
    float* result=out.data();
-   for(int j=halo;j<h-halo;j++)for(int i=halo;i<w-halo;i++)
-    for(int c=0;c<3;c++)image.at<RGB>(y+j-halo,x+i-halo)[c]=powf(max(0.f,result[c*n+j*w+i]),2.2f)*gain;
+   Rect area=keep & Rect(x,y,w-2*halo,h-2*halo);
+   for(int row=area.y;row<area.br().y;row++)for(int col=area.x;col<area.br().x;col++){
+    int index=(row-y+halo)*w+col-x+halo;
+    auto& pixel=image.at<RGB>(row-keep.y,col-keep.x);
+    for(int c=0;c<3;c++)pixel[c]=powf(max(0.f,result[c*n+index]),2.2f)*gain;
+   }
   }
-  progress(3+26*min(image.rows,y+side)/image.rows);
+  progress(3+26*min(size.height,y+side)/size.height);
  }
- return image(Rect(dx,dy,plane.cols,plane.rows)).clone();
+ return image;
 }
 static Source bayer(const char* path){
  void* handle=nullptr;
@@ -152,8 +165,11 @@ static Source bayer(const char* path){
   auto& ch=losses.data[3*i+channels[j]];ch=min(ch,sites.data[4*i+j]);
  }
  sites.release();
- Mat image=demosaic(mosaic,colors,gain);mosaic.release();trace("bayer",image);
+ Mat image=demosaic(mosaic,colors,gain,Rect(left,top,w,h));mosaic.release();
+#ifdef MIRA_COMPARE
+ trace("bayer",image);
  image=image(Rect(left,top,w,h)).clone();
+#endif
  Dng tags(path);
  auto matrix=tags.fixed(false);
  Mat mask=spectralRecover(image,{bounds[0],bounds[1],bounds[2]},losses,matrix);

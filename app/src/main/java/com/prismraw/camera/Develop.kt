@@ -13,7 +13,13 @@ internal object Develop {
     private val identity = doubleArrayOf(1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0)
     private external fun render(assets: android.content.res.AssetManager, folder: String, models: String,
         bitmap: Bitmap, single: ByteBuffer?, calibration: DoubleArray, film: Int, progress: Progress)
-    class Progress(private val update: (Float,String)->Unit, private val start: Float) {
+    private external fun trimFilm()
+    private var filmUsed=false
+    fun idle(){
+        if(filmUsed){trimFilm();filmUsed=false}
+    }
+    class Progress(private val update: (Float,String)->Unit, private val start: Float,private val job:RawJob) {
+        fun stopped()=job.stopRequested
         fun send(value: Float) = update(start+(0.96f-start)*value,"显影中")
     }
     private fun models(context: Context): String {
@@ -21,10 +27,12 @@ internal object Develop {
         for (name in arrayOf("landscape_control.onnx","portrait_control.onnx","tile.onnx","paired.bin","bayer.onnx","srgb.icc",
             "spectral/m9.bin","spectral/m9.lut","spectral/m10r.bin","spectral/m10r.lut","spectral/meter.bin")) {
             val file = File(dir,name)
-            if (!file.isFile) {
+            if (name=="paired.bin") {
+                ModelStore.expand(context,"vivid/"+name,file)
+            } else if (!file.isFile) {
                 file.parentFile?.mkdirs()
                 val tmp = File(dir,"$name.tmp")
-                context.assets.open(if(name.startsWith("spectral/")) name else "vivid/$name").use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                context.assets.open(if(name.startsWith("spectral/")) name else "vivid/$name").use { input -> tmp.outputStream().use { input.copyTo(it, 256*1024) } }
                 check(tmp.renameTo(file))
             }
         }
@@ -42,10 +50,11 @@ internal object Develop {
         var width = 0
         var height = 0
         var message = ""
-        val start = if (offset != null) .54f else .03f
+        val start = if (offset == null) .03f else if(job.sourceUri!=null) .22f else .54f
         try {
             process.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
+                    job.checkRunning()
                     val fields = line.split(' ')
                     when (fields.first()) {
                         "progress" -> update(start + (.98f-start)*fields[1].toFloat()/100f, "${job.settings.look.title} 显影中")
@@ -90,14 +99,17 @@ internal object Develop {
         var buffer: ByteBuffer? = null
         val calibration = DoubleArray(25)
         fun matrix(meta: JSONObject): DoubleArray {
-            val pro = DngColor.cameraToProphoto(meta, EditRecipe())
-            return if (film >= 0) SpectralColor.cameraInput(pro) else DngColor.cameraToSrgb(meta, EditRecipe())
+            return if (film >= 0) SpectralColor.cameraInput(DngColor.cameraToProphoto(meta, EditRecipe()))
+            else DngColor.cameraToSrgb(meta, EditRecipe())
         }
-        if (settings.superRes) {
-            val result = SrEngine.merge(context,job) { value,label ->
+        if(job.sourceUri!=null)RawImport.prepare(context,job,update)
+        job.checkRunning()
+        if (settings.multiFrame) {
+            val result = if(job.sourceUri!=null)SrEngine.Result(null,source,w,h,1,1)
+                else SrEngine.merge(context,job) { value,label ->
                 update(if (settings.filtered) .54f*value else value,label)
             }
-            if (!settings.filtered) return result
+            if (!settings.filtered && job.sourceUri==null) return result
             w=result.width
             h=result.height
             // result.dng is N7's uncompressed sensor raster, identical to the RGB16
@@ -128,13 +140,16 @@ internal object Develop {
             }
         }
         if (film>=0) SpectralColor.outputToSrgb(DngColor.toSrgb()).copyInto(calibration,16)
+        job.checkRunning()
         val bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val file=File(dir,"developed.jpg")
         try {
             System.loadLibrary("spektra")
-            val progress=Progress(update, if(settings.superRes) .54f else .25f)
+            if(film>=0)filmUsed=true
+            val progress=Progress(update, if(settings.multiFrame && job.sourceUri==null) .54f else .25f,job)
             progress.send(0f)
             render(context.assets,dir.path,"",bitmap,buffer,calibration,film,progress)
+            job.checkRunning()
             update(.97f,"保存照片")
             file.outputStream().buffered(256*1024).use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it)) }
         } finally { bitmap.recycle() }

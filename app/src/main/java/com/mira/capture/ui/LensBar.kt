@@ -103,6 +103,8 @@ class LensBar(context:Context):LinearLayout(context){
 class CameraTop(context:Context):View(context){
     var settings=CaptureSettings()
         set(value){field=value;invalidate()}
+    var onTools:(()->Unit)?=null
+    var onAccount:(()->Unit)?=null
     var notifyChange:((CaptureSettings)->Unit)?=null
     var onExpand:((Boolean)->Unit)?=null
     var angle=0f
@@ -135,13 +137,43 @@ class CameraTop(context:Context):View(context){
             c.restore()
         }
         val fmt=settings.savedFormat
-        val mode=if(settings.superRes)"超分" else "普通"
+        val mode=settings.modeLabel
         if(amount<1){
+            if(onAccount!=null){
+                c.save()
+                c.translate(108f*u,y)
+                c.rotate(angle)
+                c.scale(u,u)
+                p.color=Color.argb((255*(1-amount)).toInt(),255,255,255)
+                p.style=Paint.Style.STROKE
+                p.strokeWidth=5f
+                c.drawCircle(0f,0f,40f,p)
+                c.drawCircle(0f,-10f,13f,p)
+                c.drawArc(-27f,10f,27f,50f,190f,160f,false,p)
+                p.style=Paint.Style.FILL
+                c.restore()
+            }
+            c.save()
+            c.translate((if(onAccount==null)108f else 286f)*u,y)
+            c.rotate(angle)
+            c.scale(u,u)
+            p.color=Color.argb((255*(1-amount)).toInt(),255,255,255)
+            p.style=Paint.Style.STROKE
+            p.strokeWidth=5f
+            p.strokeCap=Paint.Cap.ROUND
+            for(i in -1..1){
+                val sy=23f*i
+                val sx=if(i==0)-14f else 14f
+                c.drawLine(-34f,sy,sx-8f,sy,p)
+                c.drawCircle(sx,sy,8f,p)
+                c.drawLine(sx+8f,sy,34f,sy,p)
+            }
+            c.restore()
             button(840f,mode,false,1-amount)
             button(1052f,fmt.label,false,(1-amount)*if(settings.filtered).55f else 1f)
         }
         if(amount>0){
-            val labels=if(open==1) listOf("普通","超分") else OutputFormat.entries.map{it.label}
+            val labels=if(open==1) listOf("普通","超分","夜景") else OutputFormat.entries.map{it.label}
             labels.forEachIndexed{i,label->
                 val x=(i+.5f)*1200/labels.size
                 button(x*amount+(if(open==1)840f else 1052f)*(1-amount),label,label==if(open==1)mode else fmt.label,amount,label.length>5)
@@ -152,8 +184,18 @@ class CameraTop(context:Context):View(context){
         if(e.action==MotionEvent.ACTION_UP && isEnabled){
             val t=(e.x/width).coerceIn(0f,.9999f)
             when(open){
-                0->if(t in .60f.. .786f)transition(1) else if(t>.786f&&!settings.filtered)transition(2)
-                1->{notifyChange?.invoke(settings.copy(superRes=t>=.5f));collapse()}
+                0->when{
+                    t<.162f->(onAccount?:onTools)?.invoke()
+                    t<.34f && onAccount!=null->onTools?.invoke()
+                    t<.60f->Unit
+                    t<.786f->transition(1)
+                    !settings.filtered->transition(2)
+                }
+                1->{
+                    val mode=(t*3).toInt()
+                    notifyChange?.invoke(settings.copy(superRes=mode==1,night=mode==2))
+                    collapse()
+                }
                 2->{notifyChange?.invoke(settings.copy(output=OutputFormat.entries[(t*3).toInt()]));collapse()}
             }
             performClick()

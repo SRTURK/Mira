@@ -3,7 +3,7 @@ static double measure(const Mat& rgb){
  cv::Scalar v=cv::mean(fit(rgb,256));
  return (v[0]*.2126f+v[1]*.7152f+v[2]*.0722f)/257;
 }
-static int meter(Renderer& model,Mat& zero){
+static int meter(Renderer& model,Mat& zero,unique_ptr<Controls>& selected){
  Source& s=model.s;
  Mat raw=s.proxy(s.crop),codes(raw.size(),CV_16UC3);
  for(int y=0;y<raw.rows;y++)for(int x=0;x<raw.cols;x++){
@@ -18,12 +18,19 @@ static int meter(Renderer& model,Mat& zero){
  Mat mask=resizeTo(s.missing,s.crop.size(),s.crop.width>s.missing.cols||s.crop.height>s.missing.rows?cv::INTER_LINEAR:cv::INTER_AREA);
  Mat reduced=resizeTo(mask,small.size());
  vector<pair<int,double>> trials,verified;
+ // Verification changes the sample size, not the control input. Reuse
+ // the grids for identical EV trials, including the final full-size render.
+ map<int,unique_ptr<Controls>> cache;
  auto probe=[&](int ev,bool verify){
   Mat full=zero*exp2f(ev/100.f);
-  Controls controls;controls.run(model.control,full);
+  auto& controls=cache[ev];
+  if(!controls){
+   controls=make_unique<Controls>();
+   controls->run(model.control,full);
+  }
   Mat image;
   if(verify)image=full(s.crop);else image=small*exp2f(ev/100.f);
-  double error=measure(model.render(image,verify?mask:reduced,controls,false))-target;
+  double error=measure(model.render(image,verify?mask:reduced,*controls,false))-target;
   (verify?verified:trials).emplace_back(ev,error);
  };
  auto best=[](const auto& points){
@@ -67,6 +74,7 @@ static int meter(Renderer& model,Mat& zero){
  }
  auto [ev,error]=best(verified);
  printf("meter %.6f %.6f %.6f EV %d trials %zu\n",target,target+verified[0].second,target+error,ev,trials.size()+verified.size());
+ selected=std::move(cache.at(ev));
  return ev;
 }
 static Mat develop(Source& s,bool nine){
@@ -79,13 +87,17 @@ static Mat develop(Source& s,bool nine){
  printf("meter WB %d %d %d\n",g[0],g[1],g[2]);
  trace("scene",s.image);proxy(s);
  Renderer renderer(s,camera);Mat zero;
- int ev=meter(renderer,zero);
+ unique_ptr<Controls> controls;
+ int ev=meter(renderer,zero,controls);
  float scale=exp2f(ev/100.f);
- Controls controls;Mat input=zero*scale;controls.run(renderer.control,input,true);
+#ifdef MIRA_COMPARE
+ {Controls ref;Mat input=zero*scale;ref.run(renderer.control,input,true);}
+#endif
+ zero.release();
  progress(45);
  clean(s.image);s.image*=scale;
  trace("clean",s.image);
- Mat result=renderer.render(s.image,s.missing,controls,true);
+ Mat result=renderer.render(s.image,s.missing,*controls,true);
  trace("look",result);
  return result;
 }

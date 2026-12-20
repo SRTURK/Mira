@@ -56,6 +56,7 @@ struct Sensor {
 };
 struct Spec {
     int w, h, iso, count, autoMeter, cfa[4];
+    const bool night = ifstream("night.flag").good();
     double exposure, ev, matrix[9];
     static constexpr int maxFrames = 40;
     array<Sensor, 4> frames[maxFrames];

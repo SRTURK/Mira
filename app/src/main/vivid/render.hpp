@@ -130,12 +130,14 @@ struct Controls {
    else trace("ctrl"+to_string(i),raw);
   }
 #endif
+  // The transposed fields own their storage.
+  for(int i=0;i<2;i++){api->ReleaseValue(out[i]);out[i]=nullptr;}
  }
 };
 struct Renderer {
  Source& s;
  leica::Camera& camera;
- Net control,tile{"tile"};
+ Net control,tile{"tile",1};
  Taps taps;
  Renderer(Source& p,leica::Camera& cam):s(p),camera(cam),control(p.proxy.cols==512?"landscape_control":"portrait_control",6){}
  Mat render(Mat frame,const Mat& loss,Controls& controls,bool full){
@@ -148,11 +150,18 @@ struct Renderer {
   int ymin=-cvRound(crop.y/sy),ymax=h+cvRound((ph-crop.br().y)/sy);
   int side=full&&max(w,h)>=512?512:384;
   Mat result(h,w,CV_16UC3);
+  // Independent tiles share a read-only ONNX session. Keep the eight
+  // pixels of overlap and the same tile geometry as desktop rendering.
+  int cols=(w+side-1)/side;
   for(int y=0;y<h;y+=side){
    int top=max(ymin,y-8),bottom=min(ymax,min(h,y+side)+8),bh=bottom-top;
-   for(int x=0;x<w;x+=side){
+   cv::parallel_for_(cv::Range(0,cols),[&](const cv::Range& range){
+    vector<float> src,pos,uv,encoded,xx,yy,delta,fine,prior;
+    for(int col=range.start;col<range.end;col++){
+    int x=col*side;
     int left=max(xmin,x-8),right=min(xmax,min(w,x+side)+8),bw=right-left,n=bw*bh;
-    vector<float> src(n*3),pos(n*2),uv(n*2),encoded(n*3),xx(n),yy(n),delta(n*2);
+    src.resize(n*3);pos.resize(n*2);uv.resize(n*2);encoded.resize(n*3);
+    xx.resize(n);yy.resize(n);delta.resize(n*2);
     for(int i=0;i<n;i++){
      int a=clamp(left+i%bw,0,w-1),b=clamp(top+i/bw,0,h-1);
      RGB p=modelInput(frame.at<RGB>(b,a));
@@ -169,7 +178,7 @@ struct Renderer {
      pos[2*i+c]=(p-half)*2-1+delta[2*i+c]*(2.f/span);
      uv[2*i+c]=(pos[2*i+c]+1)*.5f+half;
     }
-    vector<float> fine(23*n),prior(13*n);
+    fine.resize(23*n);prior.resize(13*n);
     check(controls.fine.c==23&&controls.prior.c==13,"Control dimensions");
     controls.fine.sample(uv,fine);controls.prior.sample(uv,prior);
     Tensor input(src,{1,3,bh,bw}),location(pos,{1,bh,bw,2}),f(fine,{1,23,bh,bw}),p(prior,{1,13,bh,bw}),output;
@@ -180,7 +189,8 @@ struct Renderer {
     auto data=output.data();
     for(int j=y;j<min(h,y+side);j++)for(int k=x;k<min(w,x+side);k++)
      for(int c=0;c<3;c++)result.at<U16>(j,k)[c]=code(data[c*n+(j-top)*bw+k-left]);
-   }
+    }
+   });
    if(full)progress(49+43*min(y+side,h)/h);
   }
   if(full)trace("candidate",result);

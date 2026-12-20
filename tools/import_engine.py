@@ -1,4 +1,4 @@
-"""Prepare pinned JCam 10.9 runtime inputs. No Python is shipped on the phone."""
+"""Prepare pinned JCam 11.3 runtime inputs. No Python is shipped on the phone."""
 from pathlib import Path
 import argparse, hashlib, io, json, shutil, subprocess, urllib.request, zipfile
 from compact import model_delta
@@ -8,7 +8,7 @@ main = project / "app/src/main"
 assets = main / "assets"
 libs = main / "jniLibs/arm64-v8a"
 cache = project / ".inputs"
-sha = "358829913a734730267a09ca9ab3e43ea77af9912f99f831fae18b584f7e0beb"
+sha = "21af2d0e9b127c621ba55b81931ef544138d707f6920ed68c7877998fbe797cc"
 
 def valid(path, digest):
     if not path.is_file():
@@ -33,29 +33,32 @@ def download(link, path, digest, member=None):
 
 def prepare(apk, seed):
     if not valid(apk, sha):
-        raise ValueError(f"Missing or incorrect JCam 10.9 APK at {apk}. Expected SHA-256 {sha}")
+        raise ValueError(f"Missing or incorrect JCam 11.3 APK at {apk}. Expected SHA-256 {sha}")
     assets.mkdir(parents=True, exist_ok=True)
     libs.mkdir(parents=True, exist_ok=True)
     needed = set("""libc++_shared libprism libonnxruntime libJCamN7 libJCamN7LiteRt
-        libJCamN7Raw libJCamN7Worker libJCamDis libJCamDarktableAE
+        libJCamN7Raw libJCamN7Worker libJCamNight libJCamDis libJCamDarktableAE
         libtensorflowlite_jni libqnn_delegate_jni""".split())
     (libs/"libJCamJsrMatch.so").unlink(missing_ok=True)
     with zipfile.ZipFile(apk) as z:
-        for cached in (assets/"n7-nezha").glob("*.bin"):
-            if "assets/n7-nezha/"+cached.name not in z.namelist():
-                cached.unlink()
+        seed_paths = ("assets/n7-nezha/", "assets/nezha112/prior/")
+        for folder in seed_paths:
+            for cached in (main/folder).glob("*.bin"):
+                if not seed or folder+cached.name not in z.namelist():
+                    cached.unlink()
         for key in z.namelist():
             name = key.split("/")[-1]
             if not name:
                 continue
             if key.startswith("lib/arm64-v8a/") and (name[:-3] in needed or name.startswith(("libQnn","libLiteRt"))):
                 out = libs / name
-            elif key.startswith("assets/n7-nezha/") and not seed:
-                (main / key).unlink(missing_ok=True)
-                continue
+            elif key.startswith(seed_paths):
+                if not seed:
+                    continue
+                out = main / key
             elif key == "assets/n7v5/prior-compatible.tflite":
                 continue
-            elif key.startswith(("assets/n7v5/", "assets/n7-nezha/", "assets/third-party/", "assets/notices/")) or name in (
+            elif key.startswith(("assets/n7v5/", "assets/third-party/", "assets/notices/")) or name in (
                 "lcnn.param","lcnn.bin","ncnn-license.txt","glslang-license.txt","srgb.icc",
                 "ndk-runtime-notices.txt","third-party-notices.txt"):
                 out = main / key
@@ -88,12 +91,12 @@ def prepare(apk, seed):
     subprocess.run(["java","-cp",str(smali/"*"),"org.jf.smali.Main","a","--api","29",
                     str(main/"smali"),"-o",str(assets/"sharpness.dex")],check=True)
     (assets/"engine.dex").unlink(missing_ok=True)
-    print("JCam 10.9 inputs verified. Sharpness assembled from source.")
+    print("JCam 11.3 inputs verified. Sharpness assembled from source.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("apk", type=Path, nargs="?")
     parser.add_argument("--nezha-seed", action="store_true", help="Include firmware-specific Xiaomi OS3.0.312 cache")
     args = parser.parse_args()
-    source = args.apk or project.parent/"JCam-10.9.apk"
+    source = args.apk or project.parent/"JCam-11.3-Night601750.apk"
     prepare(source, args.nezha_seed)

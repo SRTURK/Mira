@@ -36,6 +36,20 @@ class BurstTest {
         validateSelection(20, intArrayOf(18, 1, 2, 3))
     }
 
+    @Test fun nightUsesTheTenthReferenceAndAllTwentyFrames() {
+        val shot = CaptureSettings(night = true, superRes = false)
+        for (iso in listOf(50, 100, 6400)) {
+            assertEquals(20, BurstPolicy.frames(shot, 10_000_000L, iso, 75))
+        }
+        assertEquals("夜景",shot.modeLabel)
+        assertEquals(true,shot.multiFrame)
+        assertEquals(listOf(9,1,2,3,4,5,6,7,8,0,10,11,12,13,14,15,16,17,18,19),
+            BurstPolicy.nightOrder(20).toList())
+        for (n in listOf(1,19,21,40)) {
+            assertThrows(IllegalArgumentException::class.java) { BurstPolicy.nightOrder(n) }
+        }
+    }
+
     @Test fun selectionsRespectAutoBounds() {
         for (n in 20..40) validateSelection(n, intArrayOf(n - 1, 0))
         val policy = (1..10000).map {

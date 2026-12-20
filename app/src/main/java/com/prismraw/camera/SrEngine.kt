@@ -30,6 +30,13 @@ internal object SrEngine {
             context.applicationInfo.nativeLibraryDir, context.classLoader)
     }
 
+    fun prewarm(context: Context, night: Boolean) {
+        val resources=QueuePolicy.measure(context)
+        if(resources.threads<2 || resources.thermal>=2 || JobStore.list().isNotEmpty())return
+        if(night)NightNet.warm(context)
+        else N7Htp.prewarm(context.applicationContext){ Log.i(TAG,"Preview backend: ${it.reason}") }
+    }
+
     private fun type(name: String) = loader.loadClass("com.prismraw.camera.$name")
     private fun Any.field(name: String): Any =
         javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)!!
@@ -54,13 +61,15 @@ internal object SrEngine {
                 .coerceIn(1.0, Math.pow(2.0, 2.0 / 3)).toFloat()
     }
 
-    fun exposure(lens: Lens, ns: Long, iso: Int, pixels: IntArray): Exposure {
+    fun exposure(lens: Lens, ns: Long, iso: Int, pixels: IntArray, night:Boolean=false): Exposure {
         val times = lens.exposureRange ?: return Exposure(ns, iso, null)
         val isos = lens.isoRange ?: return Exposure(ns, iso, null)
         val diagonal = Math.hypot(lens.sensorSize.width.toDouble(), lens.sensorSize.height.toDouble())
         val equivalent = if (diagonal > 0) (lens.focal * 43.27 / diagonal).toFloat() else 24f
-        val handheld = minOf(AutoExposure.handheldLimitNs(equivalent), BurstPolicy.limitNs(lens.focal35))
-        val full = AutoExposure.fromMeter(ns, iso, handheld, times.first, times.last, isos.first, isos.last)
+        val limit=AutoExposure.handheldLimitNs(equivalent)
+        val handheld=if(night)minOf(times.last,limit*2) else minOf(limit,BurstPolicy.limitNs(lens.focal35))
+        val measured=AutoExposure.fromMeter(ns,iso,handheld,times.first,times.last,isos.first,isos.last)
+        val full=if(night)measured.recoverN7Underexposure(ns,iso,handheld,isos.last) else measured
         val shot = full.withHighlightHeadroom(AutoExposure.n7HighlightScale(pixels), times.first, isos.first)
         return Exposure(shot.shutterNs, shot.iso, full.takeIf { it.ratioTo(shot.shutterNs, shot.iso) > 1.0 })
     }
@@ -95,7 +104,11 @@ internal object SrEngine {
         val dng = File(dir, "input$source.dng")
         val prefix = File(dir, index.toString()).path
         if (index == 0) {
-            dng.copyTo(File(dir, "0.dng"), overwrite = true)
+            val reference = File(dir, "0.dng")
+            // The worker only reads the reference. Drop any old link before copying.
+            if (reference.exists()) check(reference.delete())
+            try { java.nio.file.Files.createLink(reference.toPath(), dng.toPath()) }
+            catch (_: Exception) { dng.copyTo(reference, bufferSize = 262144) }
         } else {
             val levels = File("$prefix.levels")
             if (levels.exists()) check(levels.delete())
@@ -120,13 +133,14 @@ internal object SrEngine {
         }
     }
 
-    private fun decodeBurst(job: RawJob, update: (Float, String) -> Unit): List<N7Job.Decoded> {
-        val pool = Executors.newFixedThreadPool(3)
+    private fun decodeBurst(context:Context,job: RawJob, update: (Float, String) -> Unit): List<N7Job.Decoded> {
+        val pool = Executors.newFixedThreadPool(QueuePolicy.measure(context).threads)
         try {
             val tasks = job.indices.mapIndexed { i, source ->
                 pool.submit<N7Job.Decoded> { decode(job.dir, i, source) }
             }
             return tasks.mapIndexed { i, task ->
+                job.checkRunning()
                 val decoded = task.get()
                 update(0.2f * (i + 1) / tasks.size, "解码中")
                 decoded
@@ -142,25 +156,61 @@ internal object SrEngine {
         }
     }
 
+    // Night 601750 clips luminance to white before its exposure LUT. For
+    // an out-of-range meter, normalize only the JPEG matrix, and compensate
+    // in the LUT. Preserve the sensor raster and effective DNG exposure.
+    private inline fun renderNight(dir: File, stops: Int, matrix: DoubleArray,
+                                   run: (DoubleArray) -> DoubleArray): DoubleArray {
+        if (stops == 0) return run(matrix)
+        require(stops in 1..16)
+        val factor = 1 shl stops
+        val transform = DoubleArray(matrix.size) { matrix[it] / factor }
+        return java.io.RandomAccessFile(File(dir,"n7-render.bin"),"rw").use { file ->
+            val bits = file.readInt()
+            val gain = Float.fromBits(Integer.reverseBytes(bits))
+            try {
+                file.seek(0)
+                file.writeInt(Integer.reverseBytes((gain * factor).toRawBits()))
+                run(transform).also { it[21] = it[21] / factor }
+            } finally {
+                file.seek(0)
+                file.writeInt(bits)
+            }
+        }
+    }
+
     fun merge(context: Context, job: RawJob, update: (Float, String) -> Unit): Result {
         val dir = job.dir
         require(job.frames in BurstPolicy.range &&
             (0 until job.frames).all { File(dir, "input$it.dng").length() > 0 }) { "缺少 RAW 帧，预期 ${job.frames} 帧" }
-        val order = job.indices
+        val order=job.indices
+        val night=job.settings.night
+        val flag=File(dir,"night.flag")
+        if(night){
+            require(order.contentEquals(BurstPolicy.nightOrder(job.frames)))
+            check(flag.createNewFile() || flag.isFile)
+        }else if(flag.exists())check(flag.delete())
         validateSelection(job.frames, order)
         check(dir.usableSpace > BurstPolicy.workspace(job.width.toLong() * job.height, order.size, job.settings.output.raw)) { "临时空间不足" }
-        Log.i(TAG, "Captured ${job.frames}, sharpness selection ${order.contentToString()}")
-        val engine = N7Job({ done, total ->
-            if (total > 0) update(0.32f + 0.6f * done / total, "重建中")
-        }, dir)
+        Log.i(TAG, "Captured ${job.frames}, ${job.settings.modeLabel} order ${order.contentToString()}")
+        val progress=N7Job.Progress{done,total->
+            when {
+                total>0 -> update(.32f+.6f*done/total,if(night)"夜景合成" else "超分重建")
+                done == -3 -> update(.30f,"估算噪声")
+            }
+        }
+        val engine=N7Job(progress,dir)
         val fallback = Consumer<N7Htp.Fallback> { Log.w(TAG, "Backend fallback: ${it.reason}") }
         val kernel = File(dir, "kernels.cl")
-        context.assets.open("n7v5/kernels.cl").use { input -> kernel.outputStream().use { input.copyTo(it) } }
-        N7Job.warm(kernel)
-        N7Htp.prewarm(context.applicationContext, fallback)
+        update(.005f,"准备处理引擎")
+        if(!night){
+            context.assets.open("n7v5/kernels.cl").use { input -> kernel.outputStream().use { input.copyTo(it) } }
+            N7Job.warm(kernel)
+            N7Htp.prewarm(context.applicationContext, fallback)
+        }
         val noise = FloatArray(order.size * 8)
         val frames = JSONArray()
-        val inputs = decodeBurst(job, update)
+        val inputs = decodeBurst(context,job, update)
         val reference = inputs.first()
         val width = reference.width
         val height = reference.height
@@ -184,50 +234,77 @@ internal object SrEngine {
         if (!job.settings.manualExposure) {
             spec.put("autoEv", job.settings.ev.toDouble()).put("cameraToSrgb", JSONArray(matrix))
         }
+        job.checkRunning()
         NativeAlignment.prepare(dir, spec, job.sharpness)
         update(0.22f, "对齐中")
         val matcher = NativeAlignment.start(context, dir)
         try {
             engine.prepare(matcher, reference, noise)
-            update(0.32f, "合成中")
-            // Both formats store sensor-order pixels. EXIF supplies the display rotation.
-            val w = 2 * width
-            val h = 2 * height
+            job.checkRunning()
+            val factor=if(night)1 else 2
+            val w=factor*width
+            val h=factor*height
             val registered: Int
             val format = if (job.settings.filtered) com.mira.capture.OutputFormat.RAW else job.settings.output
+            // Film reads the N7 raster directly. Only JTL needs additional TIFF tags.
+            val packRaw = format.raw && job.settings.look.film < 0
             val stats: DoubleArray
-            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val encoded = File(dir, "encoded.jpg")
+            // Night writes an oriented JPEG bitmap and a sensor-order RGB16 raster.
+            val turned=night && flip in 5..6
+            val bitmap=Bitmap.createBitmap(if(turned)h else w,if(turned)w else h,Bitmap.Config.ARGB_8888)
+            val jpeg=if(format.jpeg)File(dir,"result.jpg") else null
+            var writer:LinearDng.Writer?=null
             try {
-                val inference = N7Htp.openJob(context.applicationContext, fallback)
-                try {
-                    Log.i(TAG, "Backend ${inference.backend()}, raw ${width}x$height flip=$flip")
-                    stats = inference.fuse {
-                        engine.runNative(inference, kernel.path, dir.path, width, height,
-                            0, phase, noise, matrix, job.renderScale, bitmap, 320, false, context.assets)
+                update(.24f,if(night)"准备夜景引擎" else "准备超分引擎")
+                if(night){
+                    stats=NightNet.load(context.applicationContext).use{net->
+                        update(.27f,"等待配准")
+                        engine.finishPreparation()
+                        job.checkRunning()
+                        update(.32f,"准备夜景合成")
+                        val stops=if(job.settings.manualExposure)0 else flag.readText().toInt()
+                        renderNight(dir,stops,matrix){transform->
+                            net.run(dir,width,height,flip,phase,noise,transform,job.renderScale,bitmap,progress)
+                        }
                     }
-                } finally {
-                    inference.releaseAfterFusion()
+                }else{
+                    val inference=N7Htp.openJob(context.applicationContext,fallback)
+                    try {
+                        update(.27f,"等待配准")
+                        Log.i(TAG, "Backend ${inference.backend()}, raw ${width}x$height flip=$flip")
+                        stats=inference.fuse {
+                            engine.runNative(inference,kernel.path,dir.path,width,height,
+                                0,phase,noise,matrix,job.renderScale,bitmap,320,false,context.assets)
+                        }
+                    } finally {inference.releaseAfterFusion()}
                 }
+                job.checkRunning()
                 registered = stats[14].toInt()
                 Log.i(TAG, "Native complete, registered=${stats.getOrNull(14)}, tiles=${stats.getOrNull(7)}, ${w}x$h")
                 update(0.94f, "编码中")
-                if (format.raw) LinearDng.preview(bitmap, dir)
-                if (format.jpeg) N7Job.encodeJpeg(bitmap, encoded, 95)
+                if(packRaw)LinearDng.preview(bitmap,dir,if(night)flip else null)
+                // The DNG worker only reads the completed raster and thumbnail.
+                // It can encode independent 16-bit tiles while Skia writes JPEG.
+                if(packRaw && jpeg!=null && QueuePolicy.measure(context).threads>1)
+                    writer=LinearDng.start(context,job,w,h,phase,stats)
+                if(jpeg!=null){
+                    val profile=context.assets.open("srgb.icc").use{it.readBytes()}
+                    N7Job.encodeJpeg(bitmap,jpeg,95,profile)
+                }
+            } catch(e:Throwable){
+                writer?.close()
+                throw e
             } finally {
                 bitmap.recycle()
             }
-            val jpeg = if (format.jpeg) File(dir, "result.jpg").also { output ->
-                val profile = context.assets.open("srgb.icc").use { it.readBytes() }
-                encoded.inputStream().buffered().use { input ->
-                    output.outputStream().buffered().use { out -> JpegProfile.replace(input, out, profile) }
+            val dng=if(packRaw){
+                (writer?:LinearDng.start(context,job,w,h,phase,stats)).use{
+                    job.checkRunning()
+                    update(.96f,"封装 RAW")
+                    it.finish()
                 }
-            } else null
-            val dng = if (format.raw) {
-                update(0.96f, "封装 RAW")
-                LinearDng.pack(context, job, width * 2, height * 2, phase, stats)
-            } else null
-            if (job.settings.filtered) {
+            }else null
+            if (job.settings.filtered || format.raw) {
                 File(dir, "develop.json").writeText(JSONObject()
                     .put("offset", stats[17].toLong()).put("black", stats[18])
                     .put("scale", stats[19]).put("phase", JSONArray(phase))

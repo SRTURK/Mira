@@ -18,4 +18,43 @@ public final class JpegProfile {
    if(marker==218){byte[]buffer=new byte[16384];int n;while((n=in.read(buffer))>0)out.write(buffer,0,n);return;}
   }
  }
+
+ /** Buffer only the SOI/APP prefix. After the first scan header, bytes pass
+  * straight from the platform encoder to the final file with no extra JPEG. */
+ static OutputStream stream(OutputStream target, byte[] icc) {
+  return new FilterOutputStream(target) {
+   private ByteArrayOutputStream prefix = new ByteArrayOutputStream(32768);
+   private int threshold = 32768;
+   private void emit(boolean finish) throws IOException {
+    if (prefix == null || (!finish && prefix.size() < threshold)) return;
+    ByteArrayOutputStream head = new ByteArrayOutputStream(prefix.size() + icc.length + 32);
+    try {
+     replace(new ByteArrayInputStream(prefix.toByteArray()), head, icc);
+    } catch (EOFException shortHeader) {
+     if (finish || threshold >= 1048576) throw shortHeader;
+     threshold *= 2;
+     return;
+    }
+    head.writeTo(out);
+    prefix = null;
+   }
+   @Override public void write(int v) throws IOException {
+    if (prefix == null) out.write(v);
+    else { prefix.write(v); emit(false); }
+   }
+   @Override public void write(byte[] data, int off, int len) throws IOException {
+    while (len > 0 && prefix != null) {
+     int count = Math.min(len, threshold - prefix.size());
+     prefix.write(data, off, count);
+     off += count;
+     len -= count;
+     emit(false);
+    }
+    if (len > 0) out.write(data, off, len);
+   }
+   @Override public void close() throws IOException {
+    try { emit(true); } finally { super.close(); }
+   }
+  };
+ }
 }

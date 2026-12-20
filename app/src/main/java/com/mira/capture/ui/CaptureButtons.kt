@@ -3,7 +3,14 @@ package com.mira.capture.ui
 import android.graphics.*
 import com.mira.capture.Look
 
-internal class CaptureButtons(font: Typeface) {
+internal class CaptureButtons(font: Typeface, context: android.content.Context) {
+    private val leica by lazy {
+        context.assets.open("card.webp").use {
+            val decoder=BitmapRegionDecoder.newInstance(it,false)!!
+            try { decoder.decodeRegion(Rect(749,551,847,649),BitmapFactory.Options())!! }
+            finally { decoder.recycle() }
+        }
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = font
         strokeCap = Paint.Cap.ROUND
@@ -57,9 +64,15 @@ internal class CaptureButtons(font: Typeface) {
             Look.M9, Look.M10R -> "L"
             Look.GOLD, Look.EKTAR, Look.PORTRA -> "K"
             Look.PRO -> "F"
-            Look.NONE -> ""
+            Look.NONE, Look.MOMENT_M9 -> ""
         }
-        if (brand.isEmpty()) {
+        if (look.moment) {
+            c.save()
+            c.clipPath(Path().apply { addCircle(-59f,0f,40f,Path.Direction.CW) })
+            p.isFilterBitmap=true
+            c.drawBitmap(leica,null,RectF(-101f,-42f,-17f,42f),p)
+            c.restore()
+        } else if (brand.isEmpty()) {
             p.color = WHITE
             p.style = Paint.Style.STROKE
             p.strokeWidth = 3.5f

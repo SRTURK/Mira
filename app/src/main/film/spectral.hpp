@@ -209,13 +209,17 @@ struct Camera {
    int j=min(i/32,95);
    curve[i]=baseline[j]+(baseline[j+1]-baseline[j])*(i-32*j)/32;
   }
-  for(int y=0;y<frame.rows;y++)for(int x=0;x<frame.cols;x++){
+  // Histogram reductions stay in the original order. The final tone
+  // conversion reads the fixed curve and writes disjoint output rows.
+  cv::parallel_for_(cv::Range(0,frame.rows),[&](const cv::Range& rows){
+  for(int y=rows.start;y<rows.end;y++)for(int x=0;x<frame.cols;x++){
    float a,r,w;measure(y,x,a,r,w);
    float residual=(r-curve[clamp(cvRound((a+12)*256),0,3072)])*w;
    RGB color=develop(frame.at<cv::Vec3f>(y,x).val);
    float gain=min(exp2f(clamp(residual,-2.f,2.f)),1/max({color[0],color[1],color[2],1.f/4096}));
    for(int c=0;c<3;c++)candidate.at<U16>(y,x)[c]=code(color[c]*gain);
   }
+  });
  }
 };
 }

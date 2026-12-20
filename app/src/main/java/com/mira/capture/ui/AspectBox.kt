@@ -3,11 +3,7 @@ package com.mira.capture.ui
 import android.content.Context
 import android.widget.FrameLayout
 
-/**
- * Lays its children out in the sensor's 3:4 portrait shape, centred in the available space.
- * Keeping the viewfinder at the capture aspect means what you frame is what the merge produces —
- * no hidden crop, no stretched preview.
- */
+/** The preview, focus overlay and lens controls share the visible capture rectangle. */
 class AspectBox(context: Context) : FrameLayout(context) {
 
     var aspect: Float = 4f / 3f

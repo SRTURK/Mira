@@ -1,3 +1,6 @@
+import java.io.DataOutputStream
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
 }
@@ -11,11 +14,11 @@ android {
         applicationId = "com.mira.capture"
         minSdk = 29
         targetSdk = 36
-        versionCode = 18
-        versionName = "2.3"
+        versionCode = 25
+        versionName = "2.6"
     }
 
-    androidResources { noCompress += listOf("tflite", "bin") }
+    androidResources { noCompress += listOf("tflite") }
     packaging.jniLibs {
         useLegacyPackaging = true
         keepDebugSymbols += "**/*.so"
@@ -62,7 +65,57 @@ val compileAlignment by tasks.registering(Exec::class) {
     doFirst { output.parentFile.mkdirs() }
 }
 android.sourceSets.getByName("main").jniLibs.directories.add(nativeOut.get().asFile.path)
-tasks.named("preBuild") { dependsOn(compileAlignment) }
+// Group the four byte positions of each float before APK deflation.
+// Keep the imported files untouched so a rebuild needs no external tools.
+val modelAssets = layout.projectDirectory.dir("src/main/assets")
+val packedAssets = layout.buildDirectory.dir("generated/packedAssets")
+val modelPaths = listOf("vivid/paired.bin", "n7v5/prior.tflite")
+val packModels by tasks.registering(Sync::class) {
+    val shareable = providers.gradleProperty("shareable").orNull == "true"
+    inputs.property("shareable", shareable)
+    from(modelAssets) {
+        exclude(modelPaths)
+        if (shareable) exclude("secret.txt")
+    }
+    into(packedAssets)
+    inputs.files(modelPaths.map { modelAssets.file(it) })
+    doLast {
+        val block = ByteArray(1024*1024)
+        val planes = ByteArray(block.size)
+        for (path in modelPaths) {
+            val model = modelAssets.file(path).asFile
+            val size = model.length()
+            require(size in 4..Int.MAX_VALUE.toLong() && size % 4 == 0L)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val dst = packedAssets.get().file(path+".planes").asFile
+            dst.parentFile.mkdirs()
+            DataOutputStream(dst.outputStream().buffered()).use { output ->
+                output.writeInt(0x4D525731)
+                output.writeInt(size.toInt())
+                model.inputStream().use { input ->
+                    while (true) {
+                        val bytes = input.readNBytes(block, 0, block.size)
+                        if (bytes == 0) break
+                        digest.update(block, 0, bytes)
+                        val stride = bytes/4
+                        for (i in 0 until stride) {
+                            planes[i] = block[i*4]
+                            planes[i+stride] = block[i*4+1]
+                            planes[i+2*stride] = block[i*4+2]
+                            planes[i+3*stride] = block[i*4+3]
+                        }
+                        output.write(planes, 0, bytes)
+                    }
+                }
+                val hash = digest.digest()
+                output.write(hash)
+                packedAssets.get().file(path+".sha256").asFile.writeBytes(hash)
+            }
+        }
+    }
+}
+android.sourceSets.getByName("main").assets.setSrcDirs(listOf(packedAssets))
+tasks.named("preBuild") { dependsOn(compileAlignment,packModels) }
 
 dependencies {
     implementation(fileTree("libs") { include("*.jar") })

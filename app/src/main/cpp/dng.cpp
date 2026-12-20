@@ -1,5 +1,6 @@
 // N7 camera-linear RGB16 -> TIFF/DNG 1.4. Only one tile row is buffered at a time.
 #include <algorithm>
+#include <future>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -176,7 +177,8 @@ Tags preview(const Bytes &b,uint32_t offset) {
 
 int packDng(int argc,char **argv) {
     using namespace std;
-    require(argc==15,"invalid parameters");
+    const bool tagsOnly=argc==16 && string(argv[15])=="tags";
+    require(argc==15 || tagsOnly,"invalid parameters");
     int w=stoi(argv[2]),h=stoi(argv[3]);
     uint32_t offset=stoul(argv[4]),black=stoul(argv[5]),white=stoul(argv[7]);
     double scale=stod(argv[6]),render=stod(argv[8]);
@@ -194,7 +196,12 @@ int packDng(int argc,char **argv) {
     metadata(main,exif,baseline);
     baseline=(stoi(argv[9])?0:baseline)+log2((white-black)*render/scale);
     main[254]=number(1);
-    main[305]=text("Mira 2.0");
+    if (ifstream("night.flag").good()) {
+        main[270]=text("Night 601750, 20 frames");
+        main[305]=text("Mira 2.6");
+    } else {
+        main[305]=text("Mira 2.0");
+    }
     main[330]=main[34665]=number(0);
     main[50706]={1,4,{1,4,0,0}};
     main[50707]={1,4,{1,1,0,0}};
@@ -220,7 +227,7 @@ int packDng(int argc,char **argv) {
     // Reserve space for large device-specific lens meshes outside the RAW strips.
     uint32_t first=(start+8*((w+511)/512)*((h+127)/128)+uint32_t(calibration.size())+4095)&~4095u;
     main[273]=number(first);
-    ofstream out("linear.dng",ios::binary|ios::trunc);
+    ofstream out(tagsOnly?"jtl-tags.tif":"linear.dng",ios::binary|ios::trunc);
     out.exceptions(ios::badbit|ios::failbit);
     auto write=[&](const Bytes &b) {out.write(reinterpret_cast<const char*>(b.data()),b.size());};
     out.seekp(first);
@@ -228,22 +235,39 @@ int packDng(int argc,char **argv) {
     // Some LibRaw versions only decode the first JPEG strip of a LinearRaw DNG.
     // Use independently decodable tiles, padded at the right and bottom edges.
     constexpr int tw=512, rows=128;
-    vector<uint16_t> rgb(3*w*rows),tile(3*tw*rows);
     vector<uint32_t> offsets,lengths;
-    for (int y=0;y<h;y+=rows) {
-        int lines=min(rows,h-y);
-        src.read(reinterpret_cast<char*>(rgb.data()),6*w*lines);
-        for (int x=0;x<w;x+=tw) {
-            int cols=min(tw,w-x);
-            if (cols<tw || lines<rows) fill(tile.begin(),tile.end(),black);
-            for (int row=0;row<lines;row++)
-                memcpy(tile.data()+3*tw*row,rgb.data()+3*(row*w+x),6*cols);
-            auto block=lossless(tile,tw,rows);
-            if (out.tellp()%2) out.put(0);
-            require(out.tellp()+streamoff(block.size())<streamoff(UINT32_MAX),"DNG exceeds 4 GiB");
-            offsets.push_back(out.tellp());
-            lengths.push_back(block.size());
-            write(block);
+    if (tagsOnly) {
+        // JTL reads metadata here and RGB16 from result.dng. Never publish this sidecar.
+        offsets.push_back(0);
+        lengths.push_back(0);
+    } else {
+        vector<uint16_t> rgb(3*w*rows);
+        int cols=(w+tw-1)/tw;
+        vector<Bytes> blocks(cols);
+        for (int y=0;y<h;y+=rows) {
+            int lines=min(rows,h-y);
+            src.read(reinterpret_cast<char*>(rgb.data()),6*w*lines);
+            auto encode=[&](int lane) {
+                vector<uint16_t> tile(3*tw*rows);
+                for(int col=lane;col<cols;col+=3){
+                    int x=col*tw, n=min(tw,w-x);
+                    if (n<tw || lines<rows) fill(tile.begin(),tile.end(),black);
+                    for (int row=0;row<lines;row++)
+                        memcpy(tile.data()+3*tw*row,rgb.data()+3*(row*w+x),6*n);
+                    blocks[col]=lossless(tile,tw,rows);
+                }
+            };
+            auto a=async(launch::async,encode,1);
+            auto b=async(launch::async,encode,2);
+            encode(0);
+            a.get(); b.get();
+            for(const auto& block:blocks){
+                if (out.tellp()%2) out.put(0);
+                require(out.tellp()+streamoff(block.size())<streamoff(UINT32_MAX),"DNG exceeds 4 GiB");
+                offsets.push_back(out.tellp());
+                lengths.push_back(block.size());
+                write(block);
+            }
         }
     }
     auto raw=image(w,h,16,34892,rows,offsets,lengths);

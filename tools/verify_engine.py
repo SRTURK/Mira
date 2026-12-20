@@ -8,25 +8,48 @@ from zipfile import ZipFile
 from compact import model_delta
 
 project = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv)>1 else project.parent/"JCam-10.9.apk"
+source = Path(sys.argv[1]) if len(sys.argv)>1 else project.parent/"JCam-11.3-Night601750.apk"
 target = Path(sys.argv[2]) if len(sys.argv)>2 else project/"app/build/outputs/apk/release/app-release.apk"
 with ZipFile(source) as original, ZipFile(target) as built:
     def digest(archive, key):
         with archive.open(key) as f:
             return hashlib.file_digest(f, "sha256").hexdigest()
 
+    def weights(name):
+        assert name not in built.namelist()
+        parts = built.read(name+".planes")
+        magic, size = struct.unpack_from(">4sI", parts)
+        assert magic == b"MRW1" and size%4 == 0 and len(parts) == size+40
+        result = bytearray(size)
+        for offset in range(0, size, 1<<20):
+            length = min(1<<20, size-offset)
+            for lane in range(4):
+                start = 8+offset+lane*(length//4)
+                result[offset+lane:offset+length:4] = parts[start:start+length//4]
+        assert hashlib.sha256(result).digest() == parts[-32:] == built.read(name+".sha256")
+        return bytes(result)
+
     required = {
         "lib/arm64-v8a/" + name + ".so"
-        for name in ("libJCamN7", "libJCamN7Raw", "libJCamN7Worker", "libJCamN7LiteRt", "libprism", "libJCamDis",
+        for name in ("libJCamNight","libJCamN7", "libJCamN7Raw", "libJCamN7Worker", "libJCamN7LiteRt", "libprism", "libJCamDis",
                      "libJCamDarktableAE", "libtensorflowlite_jni", "libQnnTFLiteDelegate")
     }
-    paths = {n for n in built.namelist() if n.startswith(("lib/", "assets/n7v5/", "assets/n7-nezha/"))}
+    paths = {n for n in built.namelist() if n.startswith(("lib/", "assets/n7v5/", "assets/n7-nezha/", "assets/nezha112/prior/"))}
     assert required <= paths
+    seeds = {name for name in original.namelist() if name.startswith(("assets/n7-nezha/", "assets/nezha112/prior/")) and name.endswith(".bin")}
+    assert not seeds.intersection(paths) or seeds.issubset(paths), "Incomplete firmware cache"
+    assert digest(built,"assets/n7v5/night601750.tflite")=="c5b0a6150e3d44497b5101828b241233e2f1445a1bab2283b78c0ef264579b6d"
+    assert built.getinfo("assets/n7v5/night601750.tflite").compress_type==0
     paths.update(n for n in original.namelist() if n.startswith("assets/n7v5/"))
     compat = "assets/n7v5/prior-compatible.tflite"
     delta = "assets/n7v5/prior.delta"
     assert compat not in built.namelist() and "lib/arm64-v8a/libjtlmod046.so" not in paths
-    assert built.read(delta) == model_delta(built.read("assets/n7v5/prior.tflite"), original.read(compat))
+    prior = "assets/n7v5/prior.tflite"
+    unpacked = weights(prior)
+    assert unpacked == original.read(prior)
+    assert built.read(delta) == model_delta(unpacked, original.read(compat))
+    paths.difference_update({prior,prior+".planes",prior+".sha256"})
+    del unpacked
     paths.difference_update({compat, delta})
     paths.update(["assets/srgb.icc", "assets/lcnn.bin", "assets/lcnn.param"])
     assert "assets/registration.zip" not in built.namelist()
@@ -61,12 +84,18 @@ with ZipFile(source) as original, ZipFile(target) as built:
     worker = "lib/arm64-v8a/libMiraVivid.so"
     assert built.read(worker) == (project / "app/src/main/jniLibs/arm64-v8a/libMiraVivid.so").read_bytes()
     paths.remove(worker)
+    bridge="lib/arm64-v8a/libmbraw.so"
+    assert built.read(bridge)==(project/"app/src/main/jniLibs/arm64-v8a/libmbraw.so").read_bytes()
+    paths.remove(bridge)
     with ZipFile(io.BytesIO(original.read("assets/jtl-runtime.zip"))) as jtl:
         for name in ("srgb.icc",):
             assert digest(jtl, "jtl/assets/"+name) == digest(built, "assets/vivid/"+name)
         for name in ("landscape_control.onnx", "portrait_control.onnx", "paired.bin"):
             path = "assets/vivid/" + name
-            assert digest(jtl, "jtl/" + path) == digest(built, path), name
+            if name=="paired.bin":
+                assert weights(path) == jtl.read("jtl/"+path)
+            else:
+                assert digest(jtl, "jtl/" + path) == digest(built, path), name
     for stock in ("kodak_portra_400", "kodak_ektar_100", "kodak_gold_200", "fujifilm_pro_400h"):
         path = "assets/spektra/profiles/" + stock + ".json"
         assert digest(original, path) == digest(built, path), stock
@@ -93,4 +122,5 @@ with ZipFile(source) as original, ZipFile(target) as built:
     assert built.read("assets/sharpness.dex") == (project / "app/src/main/assets/sharpness.dex").read_bytes()
     assert b"Lcom/prismraw/camera/N7Job;" in built.read("classes.dex")
     print("Compiled N7 and sharpness bytecode verified")
+    assert "assets/secret.txt" not in built.namelist(), "Local configuration included. Do not distribute this APK."
 

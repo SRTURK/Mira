@@ -34,6 +34,7 @@ class CameraController(
     private val listener: Listener
 ) {
     interface Listener {
+        fun onFocusLock(locked:Boolean)
         fun onOpened()
         fun onClosed()
         fun onError(message: String)
@@ -62,6 +63,10 @@ class CameraController(
 
     @Volatile private var settings = CaptureSettings()
     @Volatile private var lastResult: CaptureResult? = null
+    @Volatile private var locked:CaptureResult?=null
+    @Volatile private var locking=false
+    private var lockSince=0L
+    private val lockTimeout=Runnable { finishFocusLock(lastResult) }
     @Volatile private var closing = false
 
     @Volatile private var burst: Burst? = null
@@ -75,7 +80,12 @@ class CameraController(
 
     fun updateSettings(next: CaptureSettings) {
         settings = next
-        handler.post { if (burst == null) repreview() }
+        handler.post {
+            if (burst == null) {
+                if(locked!=null || locking) clearFocusLock()
+                repreview()
+            }
+        }
     }
 
     private var onReleased: (() -> Unit)? = null
@@ -84,6 +94,8 @@ class CameraController(
     fun close(released: () -> Unit) {
         closing = true
         handler.post {
+            handler.removeCallbacks(lockTimeout)
+            handler.removeCallbacks(resetFocus)
             onReleased = released
             burst?.let { discard(it) }
             session?.close()
@@ -183,7 +195,7 @@ class CameraController(
     // ------------------------------------------------------------- requests
 
     private fun applyCommon(b: CaptureRequest.Builder) {
-        val s = settings
+        val s = lockedSettings(locked)
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         // Exposure
         if (s.manualExposure) {
@@ -261,6 +273,12 @@ class CameraController(
                 Log.i(TAG, "Preview ${lens.openId}/${lens.id} focal=${reading.get(CaptureResult.LENS_FOCAL_LENGTH)} physical=${reading !== result}")
             }
             lastResult = reading
+            if(locking && android.os.SystemClock.uptimeMillis()-lockSince>=180){
+                val af=reading.get(CaptureResult.CONTROL_AF_STATE)
+                if(lens.minFocus==0f || settings.focusDiopters!=null ||
+                    af==CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                    af==CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) finishFocusLock(reading)
+            }
             val iso = reading.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
             val exp = reading.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
             val focus = reading.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
@@ -271,7 +289,7 @@ class CameraController(
     }
 
     private val resetFocus = Runnable {
-        if (!closing && burst == null && settings.focusDiopters == null) {
+        if (!closing && burst == null && locked==null && !locking && settings.focusDiopters == null) {
             runCatching {
                 val cancel = device?.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW) ?: return@runCatching
                 cancel.addTarget(checkNotNull(previewSurface))
@@ -283,11 +301,43 @@ class CameraController(
         }
     }
 
-    fun tapFocus(nx: Float, ny: Float) {
-        handler.post { focusAt(nx, ny) }
+    private fun lockedSettings(reading:CaptureResult?):CaptureSettings {
+        val st=settings
+        if(reading==null)return st
+        val iso=reading.get(CaptureResult.SENSOR_SENSITIVITY) ?: return st
+        val ns=reading.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return st
+        val product=ns.toDouble()*iso
+        return st.copy(
+            iso=st.iso ?: st.exposureNs?.let{(product/it).roundToInt().coerceIn(lens.isoRange?:50..12800)} ?: iso,
+            exposureNs=st.exposureNs ?: st.iso?.let{(product/it).toLong().coerceIn(lens.exposureRange?:125000L..1000000000L)} ?: ns,
+            focusDiopters=st.focusDiopters ?: reading.get(CaptureResult.LENS_FOCUS_DISTANCE))
     }
 
-    private fun focusAt(nx: Float, ny: Float) {
+    private fun clearFocusLock(){
+        handler.removeCallbacks(lockTimeout)
+        locked=null
+        locking=false
+        listener.onFocusLock(false)
+    }
+
+    private fun finishFocusLock(reading:CaptureResult?){
+        if(!locking || closing)return
+        handler.removeCallbacks(lockTimeout)
+        locked=reading?.takeIf { lockedSettings(it).manualExposure }
+        locking=false
+        repreview()
+        listener.onFocusLock(locked!=null)
+    }
+
+    fun tapFocus(nx: Float, ny: Float, hold:Boolean=false) {
+        handler.post {
+            if(closing || burst!=null)return@post
+            if(locked!=null || locking)clearFocusLock()
+            focusAt(nx, ny, hold)
+        }
+    }
+
+    private fun focusAt(nx: Float, ny: Float, hold:Boolean) {
         val s = session ?: return
         val cam = device ?: return
         try {
@@ -313,19 +363,28 @@ class CameraController(
                 (cx - hw).coerceAtLeast(size.left), (cy - hh).coerceAtLeast(size.top),
                 (cx + hw).coerceAtMost(size.right), (cy + hh).coerceAtMost(size.bottom)
             )
-            if (lens.supportsAfRegions) {
-                b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(
-                    android.hardware.camera2.params.MeteringRectangle(rect, 1000)
-                ))
-                s.setRepeatingRequest(b.build(), previewCallback, handler)
+            val region=arrayOf(android.hardware.camera2.params.MeteringRectangle(rect, 1000))
+            if(lens.supportsAfRegions)b.set(CaptureRequest.CONTROL_AF_REGIONS,region)
+            if(hold){
+                if((sensor.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE)?:0)>0)
+                    b.set(CaptureRequest.CONTROL_AE_REGIONS,region)
+                if(lens.minFocus>0 && settings.focusDiopters==null)
+                    b.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_AUTO)
             }
+            s.setRepeatingRequest(b.build(), previewCallback, handler)
             if (b.get(CaptureRequest.CONTROL_AF_MODE) != CaptureRequest.CONTROL_AF_MODE_OFF) {
                 b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
             }
             s.capture(b.build(), previewCallback, handler)
             handler.removeCallbacks(resetFocus)
-            handler.postDelayed(resetFocus, 2500L)
+            if(hold){
+                locking=true
+                lockSince=android.os.SystemClock.uptimeMillis()
+                handler.postDelayed(lockTimeout,1100)
+            }else handler.postDelayed(resetFocus, 2500L)
         } catch (e: Exception) {
+            if(hold) clearFocusLock()
+            repreview()
             Log.w(TAG, "tap focus failed", e)
         }
     }
@@ -345,24 +404,29 @@ class CameraController(
     }
 
     fun captureBurst(deviceAngle: Int): Boolean {
-        if (closing || burst != null) return false
+        if (closing || burst != null || locking) return false
         val rotation = PhotoOrientation.rotation(lens.sensorOrientation, deviceAngle,
             lens.facing == CameraCharacteristics.LENS_FACING_FRONT)
         Log.i(TAG, "Orientation sensor=${lens.sensorOrientation} device=$deviceAngle rotation=$rotation")
-        val b = Burst(JobStore.newJobDir(), settings, lastResult, rotation)
+        val fixed=locked
+        val b = Burst(JobStore.newJobDir(), lockedSettings(fixed), fixed ?: lastResult, rotation)
         burst = b
         return handler.post {
-            if (closing) return@post
+            if (closing) {
+                b.dir.delete()
+                return@post
+            }
             try {
                 val pixels = lens.rawSize.width.toLong() * lens.rawSize.height
-                val queued = JobStore.list().maxOfOrNull {
+                val queued = JobStore.list().filter { it.waitReason==null }.maxOfOrNull {
                     BurstPolicy.workspace(it.width.toLong() * it.height, it.indices.size, it.settings.output.raw||it.settings.filtered)
                 } ?: 0L
                 val fit = BurstPolicy.capacity(b.dir.usableSpace, pixels, queued, b.settings.output.raw||b.settings.filtered)
-                val requested = if (!b.settings.superRes) 1 else BurstPolicy.frames(b.settings,
+                val requested = if (!b.settings.multiFrame) 1 else BurstPolicy.frames(b.settings,
                     b.base?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0,
                     b.base?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0, lens.focal35)
-                check(if (b.settings.superRes) fit >= BurstPolicy.MIN else b.dir.usableSpace > pixels*24 + maxOf(queued, 500000000L)) { "临时空间不足，无法采集 20 帧" }
+                if (b.settings.multiFrame) check(fit >= BurstPolicy.MIN) { "临时空间不足，无法采集 20 帧" }
+                else check(b.dir.usableSpace > pixels*24 + maxOf(queued, 500000000L)) { "临时空间不足" }
                 b.total = if (requested == 1) 1 else minOf(requested, fit)
                 b.scores = Array(b.total) { DoubleArray(12) }
                 listener.onBurstProgress(0, b.total)
@@ -422,8 +486,8 @@ class CameraController(
         val iso=st.iso?:st.exposureNs?.let{(product/it).roundToInt().coerceIn(lens.isoRange?:50..12800)}?:meteredIso
         val ns=st.exposureNs?:st.iso?.let{(product/it).toLong().coerceIn(lens.exposureRange?:125000L..1000000000L)}?:meteredNs
         val lockFocus = st.focusDiopters ?: base?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f
-        val exposure = if (st.iso!=null || st.exposureNs!=null || !st.superRes) SrEngine.Exposure(ns, iso, null)
-            else SrEngine.exposure(lens, ns, iso, pixels)
+        val exposure = if (st.iso!=null || st.exposureNs!=null || !st.multiFrame) SrEngine.Exposure(ns, iso, null)
+            else SrEngine.exposure(lens, ns, iso, pixels, st.night)
         b.exposure = exposure
         val lockExp = exposure.ns
         val lockIso = exposure.iso
@@ -520,7 +584,7 @@ class CameraController(
                 if (i == 0) b.reference = meta
                 val first = b.first ?: meta.also { first -> b.first = first }
                 require(first.matches(meta)) { "连拍曝光不一致" }
-                if (b.total > 1) b.scores[i] = SrEngine.score(img, sensor, result)
+                if (b.total > 1 && !b.settings.night) b.scores[i] = SrEngine.score(img, sensor, result)
                 DngCreator(sensor, result).use { creator ->
                     creator.setOrientation(PhotoOrientation.tag(b.rotation))
                     File(b.dir, "input$i.dng").outputStream().buffered(256 * 1024).use { out ->
@@ -540,7 +604,11 @@ class CameraController(
 
     private fun finishBurst(b: Burst) {
         check(burst === b && b.progress == b.total)
-        val selection = if (b.total == 1) SrEngine.Selection(intArrayOf(0), floatArrayOf(1f)) else SrEngine.rank(b.scores)
+        val selection=when {
+            b.total==1 -> SrEngine.Selection(intArrayOf(0),floatArrayOf(1f))
+            b.settings.night -> SrEngine.Selection(BurstPolicy.nightOrder(b.total),FloatArray(b.total){1f})
+            else -> SrEngine.rank(b.scores)
+        }
         val job = RawJob(
             id = b.timestamp,
             dir = b.dir,

@@ -141,8 +141,9 @@ static Bytes shading(const Spec &s, array<Map, 4> &result) {
                 return {};
             m.values.push_back(v);
         }
-        put(p + 8, 2 * s.h);
-        put(p + 12, 2 * s.w);
+        const int factor = s.night ? 1 : 2;
+        put(p + 8, factor * s.h);
+        put(p + 12, factor * s.w);
         output.insert(output.end(), start, p + size);
         count++;
     }
@@ -150,6 +151,44 @@ static Bytes shading(const Spec &s, array<Map, 4> &result) {
         return {};
     result = std::move(maps);
     return output;
+}
+
+// The 11.3 meter can jump to a large positive EV when much of a
+// lens-shading-corrected frame is already above the linear white point.
+// Only re-meter this inconsistent case. Scale the meter samples alone in
+// whole stops and undo that scale in the returned EV, before user EV.
+static float nightExposure(float ev, vector<float> &rgba, int nx, int ny, int &headroom) {
+    if (!(ev > 0))
+        return ev;
+    const int n = nx * ny;
+    const float threshold = exp2f(-ev);
+    int over = 0, projected = 0;
+    vector<float> luminance(n);
+    for (int i = 0; i < n; ++i) {
+        const float *rgb = &rgba[4 * i];
+        float y = .2627f * rgb[0] + .6780f * rgb[1] + .0593f * rgb[2];
+        luminance[i] = y;
+        over += y >= 1.f;
+        projected += y >= threshold;
+    }
+    if (over * 4 < n || projected * 2 <= n)
+        return ev;
+
+    // Ignore point sources when selecting the meter's input range.
+    auto p99 = luminance.begin() + n * 99 / 100;
+    nth_element(luminance.begin(), p99, luminance.end());
+    int stops = 0;
+    frexpf(*p99, &stops);
+    if (stops < 1 || stops > 16)
+        return ev;
+    for (float &v : rgba)
+        v = ldexpf(v, -stops);
+    float revised = jcam_darktable_auto_exposure(rgba.data(), nx, ny) - stops;
+    if (!isfinite(revised) || revised >= 0)
+        return ev;
+    printf("Night meter EV %.4f -> %.4f, over=%d/%d\n", ev, revised, over, n);
+    headroom = stops;
+    return revised;
 }
 
 void render(const Spec &s) {
@@ -187,6 +226,14 @@ void render(const Spec &s) {
                 }
             }
         float ev = jcam_darktable_auto_exposure(rgba.data(), nx, ny);
+        if (s.night) {
+            int stops = 0;
+            ev = nightExposure(ev, rgba, nx, ny, stops);
+            ofstream flag("night.flag", ios::trunc);
+            flag.exceptions(ios::failbit | ios::badbit);
+            flag << stops;
+            flag.close();
+        }
         header[0] = float(exp2(s.ev + ev));
         header[1] = ev;
         header[2] = nx * ny;

@@ -46,8 +46,9 @@ final class N7Job {
     private float[] shotProfile;
     private int noiseFrames;
     private boolean measureEnabled;
-    private void finishPreparation() throws Exception {
+    void finishPreparation() throws Exception {
         awaitAlignment();
+        listener.update(-3,0);
         if (noiseReference!=null && measurements==null) {
             measurements=temporalNoise(alignmentLog.getParentFile(),noiseReference,noiseFrames,shotProfile,measureEnabled);
         }
@@ -70,8 +71,9 @@ final class N7Job {
     void nativeCheckpoint(String message) { Log.d(TAG, message); }
     void progress(int done, int total) { listener.update(done, total); }
 
-    static void encodeJpeg(Bitmap image, File file, int quality) throws IOException {
-        try (BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(file))) {
+    static void encodeJpeg(Bitmap image, File file, int quality, byte[] profile) throws IOException {
+        try (java.io.OutputStream out = JpegProfile.stream(
+                new BufferedOutputStream(new FileOutputStream(file), 256 * 1024), profile)) {
             if (!image.compress(Bitmap.CompressFormat.JPEG, quality, out)) throw new IOException("N7 JPEG 编码失败");
         }
     }

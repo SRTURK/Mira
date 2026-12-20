@@ -26,6 +26,8 @@ import com.mira.capture.ui.LensBar
 import com.mira.capture.ui.OverlayView
 import com.mira.capture.ui.dp
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import android.view.HapticFeedbackConstants
 
 class MainActivity : Activity(), MergeListener {
     private lateinit var box: AspectBox
@@ -37,7 +39,36 @@ class MainActivity : Activity(), MergeListener {
     private lateinit var top: CameraTop
     private lateinit var frozen: ImageView
     private var picker: Picker? = null
+    private val guides by lazy { CameraGuides(this,overlay) }
     private var angle = 0f
+    private var haptic=true
+    private var peaking=true
+    private var shake=true
+    private var slideEv=true
+    private var prewarm=true
+    private val prepareEngine=Runnable {
+        if(resumed && prewarm && settings.multiFrame && controller?.isBusy()==false)
+            com.prismraw.camera.SrEngine.prewarm(applicationContext,settings.night)
+    }
+    private fun scheduleEngine(){
+        preview.removeCallbacks(prepareEngine)
+        if(resumed && prewarm && settings.multiFrame)preview.postDelayed(prepareEngine,900)
+    }
+    private fun readOptions(){
+        val prefs=getSharedPreferences("capture",MODE_PRIVATE)
+        overlay.grid=prefs.getBoolean("grid",false)
+        guides.level=prefs.getBoolean("level",false)
+        overlay.showHistogram=prefs.getBoolean("histogram",true)
+        overlay.showClipping=prefs.getBoolean("clipping",true)
+        haptic=prefs.getBoolean("haptic",true)
+        shake=prefs.getBoolean("shake",true)
+        peaking=prefs.getBoolean("peaks",true)
+        if(!peaking)overlay.clearPeaks()
+        prewarm=prefs.getBoolean("prewarm",true)
+        slideEv=prefs.getBoolean("slideEv",true)
+        overlay.ev=settings.ev.takeIf {slideEv && settings.iso==null && settings.exposureNs==null}
+        overlay.invalidate()
+    }
     private var histogramAt=0L
     private var peakAt=0L
     private val peakBitmap by lazy { android.graphics.Bitmap.createBitmap(432,576,android.graphics.Bitmap.Config.ARGB_8888) }
@@ -85,7 +116,6 @@ class MainActivity : Activity(), MergeListener {
         buildUi()
         if (!hasCamera()) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         ProcessingService.listeners.add(this)
-        if (JobStore.peek() != null) ProcessingService.start(this)
     }
 
     private fun buildUi() {
@@ -124,19 +154,24 @@ class MainActivity : Activity(), MergeListener {
         }
         val prefs=getSharedPreferences("capture", MODE_PRIVATE)
         settings=settings.copy(output=OutputFormat.restore(prefs.getString("output",null)),
-            look=Look.restore(prefs.getString("look",null)),superRes=prefs.getBoolean("super",true))
+            look=Look.restore(prefs.getString("look",null)),superRes=prefs.getBoolean("super",true),night=prefs.getBoolean("night",false))
         top.settings=settings
+        top.onTools={startActivity(android.content.Intent(this,SettingsActivity::class.java))}
         panel.album.setOnClickListener {
             if(controller?.isBusy()!=true)startActivity(android.content.Intent(this,AlbumActivity::class.java))
         }
         panel.onChange = {
-            prefs.edit().putString("output",it.output.name).putBoolean("super",it.superRes).putString("look",it.look.name).apply()
+            prefs.edit().putString("output",it.output.name).putBoolean("super",it.superRes).putBoolean("night",it.night).putString("look",it.look.name).apply()
+            val changedMode=it.night!=settings.night || it.superRes!=settings.superRes
             settings=it
+            if(changedMode)scheduleEngine()
+            overlay.ev=it.ev.takeIf { _ -> slideEv && settings.iso==null && settings.exposureNs==null }
             if(it.focusDiopters==null)overlay.clearPeaks()
             top.settings=it
             panel.options(it)
             controller?.updateSettings(it)
         }
+        refreshMoment()
         top.notifyChange={panel.onChange?.invoke(it)}
         top.onExpand={if(it)panel.collapse()}
         panel.onReset={confirmSheet("重置参数","确认将当前参数重置为默认参数？","确认"){panel.reset()}}
@@ -146,6 +181,7 @@ class MainActivity : Activity(), MergeListener {
                 val sheet=Picker(this,settings.look){look->
                     if(look!=null)panel.onChange?.invoke(settings.copy(look=look))
                     dismissPicker()
+                    if(look?.moment==true && !MomentSession.mayBeSignedIn(this)) toast(FailureReason.LOGIN)
                 }
                 picker=sheet
                 root.addView(sheet,-1,-1)
@@ -155,8 +191,17 @@ class MainActivity : Activity(), MergeListener {
         }
         panel.onShutter = onShutterClick@{
             if(top.collapse())return@onShutterClick
+            if(settings.look.moment && !MomentSession.mayBeSignedIn(this)){
+                toast(FailureReason.LOGIN)
+                top.onAccount?.invoke()
+                return@onShutterClick
+            }
             if (controller?.captureBurst(deviceAngle ?: 0) == true) {
                 panel.setBurst(0, panel.plannedFrames())
+                if(haptic)panel.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                guides.capture(shake && settings.multiFrame)
+                top.isEnabled=false
+                overlay.isEnabled=false
                 overlay.flash()
             }
         }
@@ -183,11 +228,11 @@ class MainActivity : Activity(), MergeListener {
             }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
                 val now=android.os.SystemClock.uptimeMillis()
-                if(settings.focusDiopters!=null && now-peakAt>=80 && picker==null && controller?.isBusy()==false){
+                if(peaking && settings.focusDiopters!=null && now-peakAt>=80 && picker==null && controller?.isBusy()==false){
                     peakAt=now
                     preview.getBitmap(peakBitmap)?.let { overlay.showPeaks(it) }
                 }
-                if(now-histogramAt>250 && controller?.isBusy()==false && picker==null){
+                if(overlay.showHistogram && now-histogramAt>250 && controller?.isBusy()==false && picker==null){
                     histogramAt=now
                     preview.getBitmap(meterBitmap)?.let { overlay.histogram(it) }
                 }
@@ -254,20 +299,31 @@ class MainActivity : Activity(), MergeListener {
         texture.setDefaultBufferSize(size.width, size.height)
         val target = Surface(texture)
         panel.setup(lens, settings)
-        overlay.onFocus = if (lens.minFocus > 0) { x, y ->
+        overlay.onEv={ value ->
+            if(settings.iso==null && settings.exposureNs==null && controller?.isBusy()==false){
+                val ev=(value/lens.evSteps).roundToInt().coerceIn(lens.evRange)*lens.evSteps
+                if(settings.ev!=ev){
+                    panel.onChange?.invoke(settings.copy(ev=ev))
+                    if(ev==0f)overlay.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+        }
+        overlay.onFocus = { x, y, hold ->
             panel.collapse()
             top.collapse()
-            val canFocus = settings.focusDiopters == null && controller?.isBusy() == false
-            if (canFocus) controller?.tapFocus(x, y)
+            val canFocus=controller?.isBusy()==false
+            if(canFocus)controller?.tapFocus(x,y,hold)
             canFocus
-        } else null
+        }
 
         val token = ++generation
         val camera = CameraController(this, lens, object : CameraController.Listener {
             private fun current(action: () -> Unit) = runOnUiThread { if (generation == token) action() }
 
+            override fun onFocusLock(locked:Boolean)=current { overlay.focusLock(locked) }
             override fun onOpened() = current {
                 panel.setReady(true)
+                scheduleEngine()
                 frozen.animate().alpha(0f).setStartDelay(120).setDuration(280).withEndAction{
                     frozen.visibility=View.GONE;frozen.setImageDrawable(null)
                 }.start()
@@ -275,12 +331,12 @@ class MainActivity : Activity(), MergeListener {
             }
             override fun onClosed() = current { panel.setReady(false) }
             override fun onError(message: String) = current {
-                panel.setBurst(0, 0)
+                finishBurst()
                 panel.setReady(false)
                 toast(message)
             }
             override fun onBurstFailed(message: String) = current {
-                panel.setBurst(0, 0)
+                finishBurst()
                 toast(message)
             }
             override fun onMeter(sample: CameraController.MeterSample) = current {
@@ -290,12 +346,21 @@ class MainActivity : Activity(), MergeListener {
             override fun onBurstDone(job: RawJob) {
                 JobStore.enqueue(job)
                 ProcessingService.start(applicationContext)
-                current { panel.setBurst(0, 0); refreshCover() }
+                current { finishBurst(true); refreshCover() }
             }
         })
         controller = camera
         camera.updateSettings(settings)
         camera.start(target)
+    }
+
+    private fun finishBurst(success:Boolean=false){
+        panel.setBurst(0,0)
+        top.isEnabled=true
+        overlay.isEnabled=true
+        guides.capture(false)
+        if(success && haptic)panel.performHapticFeedback(if(Build.VERSION.SDK_INT>=30)
+            HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
     }
 
     private fun closeCamera() {
@@ -311,9 +376,11 @@ class MainActivity : Activity(), MergeListener {
                 }
             }
         }
-        panel.setBurst(0, 0)
+        finishBurst()
         panel.setReady(false)
         overlay.clearPeaks()
+        overlay.resetReticle()
+        overlay.onEv=null
         overlay.onFocus = null
     }
 
@@ -321,15 +388,29 @@ class MainActivity : Activity(), MergeListener {
         if (!status.active && resumed) refreshCover()
     }
 
-    override fun onFailed(message: String) = runOnUiThread { toast("合成失败，$message") }
+    override fun onFailed(message: String) = runOnUiThread { toast(message) }
 
     override fun onSaved() = runOnUiThread {
         if (resumed && JobStore.list().size<=1) photos.cover(panel.album)
     }
 
+    private fun refreshMoment(){
+        val enabled=MomentCloud.available
+        top.onAccount=if(enabled)({startActivity(android.content.Intent(this,LoginActivity::class.java))}) else null
+        top.invalidate()
+        if(!enabled && settings.look.moment){
+            panel.onChange?.invoke(settings.copy(look=Look.NONE))
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
+        if(!ProcessingService.current.active && JobStore.peek()!=null)ProcessingService.start(this)
+        readOptions()
+        refreshMoment()
+        if(controller!=null)scheduleEngine()
+        guides.resume(true)
         orientationListener.enable()
         refreshCover()
         openIfReady()
@@ -337,6 +418,8 @@ class MainActivity : Activity(), MergeListener {
 
     override fun onPause() {
         resumed = false
+        preview.removeCallbacks(prepareEngine)
+        guides.resume(false)
         orientationListener.disable()
         super.onPause()
     }

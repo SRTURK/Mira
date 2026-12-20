@@ -16,9 +16,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal object PhotoSink {
-    fun save(context: Context, job: RawJob, result: SrEngine.Result): Uri? {
+    fun save(context: Context, job: RawJob, result: SrEngine.Result, elapsedMs:Long=0L): Uri? {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(job.id))
-        val name = uniqueName(context, "IMG_$stamp")
+        val suffixLook=if(context.getSharedPreferences("capture",Context.MODE_PRIVATE).getBoolean("suffix",true)) job.settings.look else Look.NONE
+        val name = uniqueName("IMG_$stamp", suffixLook) { exists(context, it) }
         val resolver = context.contentResolver
         val pending = mutableListOf<Uri>()
         try {
@@ -45,6 +46,8 @@ internal object PhotoSink {
             }
             val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
             for (uri in pending) check(resolver.update(uri, ready, null, null) == 1)
+            runCatching { ShotInfo.save(context,job,result,elapsedMs,pending) }
+                .onFailure { android.util.Log.w("MiraSave","Photo details unavailable") }
             return pending.last()
         } catch (e: Exception) {
             android.util.Log.e("MiraSave", "Publication failed", e)
@@ -53,16 +56,26 @@ internal object PhotoSink {
         }
     }
 
-    private fun uniqueName(context: Context, base: String): String {
-        var candidate = base
-        var n = 1
-        while (exists(context, "$candidate.jpg") || exists(context, "$candidate.dng")) {
-            candidate = "${base}_${n}"
+    // Name only the published photo. The upload container keeps its original name.
+    internal fun uniqueName(base: String, look: Look, exists: (String) -> Boolean): String {
+        val suffix = suffix(look)
+        var n = 0
+        while (true) {
+            val candidate = if (n == 0) base + suffix else "${base}_$n$suffix"
+            if (!exists("$candidate.jpg") && !exists("$candidate.dng")) return candidate
             n++
         }
-        return candidate
     }
-
+    fun suffix(look:Look) = when (look) {
+            Look.NONE -> ""
+            Look.MOMENT_M9 -> "_MomentM9"
+            Look.M9 -> "_LeicaM9"
+            Look.M10R -> "_LeicaM10-R"
+            Look.GOLD -> "_Gold200"
+            Look.EKTAR -> "_Ektar100"
+            Look.PORTRA -> "_Portra400"
+            Look.PRO -> "_Pro400H"
+        }
     private fun exists(context: Context, displayName: String): Boolean {
         val projection = arrayOf(MediaStore.Images.Media._ID)
         val selection = "${MediaStore.Images.Media.DISPLAY_NAME}=? AND ${MediaStore.Images.Media.RELATIVE_PATH}=?"
@@ -81,11 +94,14 @@ internal object PhotoSink {
             val exposureNs = meta.exposureNs
             e.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
             e.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL ?: "Android")
-            e.setAttribute(ExifInterface.TAG_SOFTWARE, "Mira 2.3")
-            e.setAttribute(ExifInterface.TAG_DATETIME, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.id)))
-            e.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.id)))
-            e.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "${result.frames} frames, ${result.registered} registered")
-            e.setAttribute(ExifInterface.TAG_ORIENTATION, (if(job.settings.look.usesJtl) ExifInterface.ORIENTATION_NORMAL else PhotoOrientation.tag(job.orientation)).toString())
+            e.setAttribute(ExifInterface.TAG_SOFTWARE, "Mira 2.6")
+            e.setAttribute(ExifInterface.TAG_DATETIME, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.shotTime)))
+            e.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(job.shotTime)))
+            if(result.frames>0)e.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION,
+                (if(job.settings.night)"Night 601750, " else "")+"${result.frames} frames, ${result.registered} registered")
+            val nativeNight=job.settings.night && !job.settings.filtered && job.sourceUri==null
+            val swap=nativeNight && job.orientation%180!=0
+            e.setAttribute(ExifInterface.TAG_ORIENTATION, (if(nativeNight || job.settings.look.usesJtl || job.settings.look.moment) ExifInterface.ORIENTATION_NORMAL else PhotoOrientation.tag(job.orientation)).toString())
             if (iso > 0) e.setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, iso.toString())
             if (exposureNs > 0) {
                 e.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (exposureNs / 1e9).toString())
@@ -96,8 +112,8 @@ internal object PhotoSink {
             }
             e.setAttribute(ExifInterface.TAG_WHITE_BALANCE, if (job.settings.kelvin == null) "0" else "1")
             e.setAttribute(ExifInterface.TAG_COLOR_SPACE, "1")
-            e.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, result.width.toString())
-            e.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, result.height.toString())
+            e.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, (if(swap)result.height else result.width).toString())
+            e.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, (if(swap)result.width else result.height).toString())
             if (job.focalMm > 0f) {
                 e.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${(job.focalMm * 1000).roundToInt()}/1000")
             }
